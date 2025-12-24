@@ -970,13 +970,14 @@ def create_app(args):
     # Configure rerank function based on args.rerank_bindingparameter
     rerank_model_func = None
     if args.rerank_binding != "null":
-        from lightrag.rerank import cohere_rerank, jina_rerank, ali_rerank
+        from lightrag.rerank import cohere_rerank, jina_rerank, ali_rerank, nvidia_rerank
 
         # Map rerank binding to corresponding function
         rerank_functions = {
             "cohere": cohere_rerank,
             "jina": jina_rerank,
             "aliyun": ali_rerank,
+            "nvidia": nvidia_rerank,
         }
 
         # Select the appropriate rerank function based on binding
@@ -1222,7 +1223,7 @@ def create_app(args):
         },
     )
     async def get_status(request: Request):
-        """Get current system status including WebUI availability"""
+        """Get current system status including WebUI availability [Hot Reload Test - Active]"""
         try:
             workspace = get_workspace_from_request(request)
             default_workspace = get_default_workspace()
