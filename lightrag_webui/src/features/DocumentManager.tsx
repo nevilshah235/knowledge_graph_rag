@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSettingsStore } from '@/stores/settings'
 import Button from '@/components/ui/Button'
+import Input from '@/components/ui/Input'
 import { cn } from '@/lib/utils'
 import {
   Table,
@@ -26,13 +27,14 @@ import {
   DocStatus,
   DocStatusResponse,
   DocumentsRequest,
-  PaginationInfo
+  PaginationInfo,
+  updateDocumentFilename
 } from '@/api/lightrag'
 import { errorMessage } from '@/lib/utils'
 import { toast } from 'sonner'
 import { useBackendState } from '@/stores/state'
 
-import { RefreshCwIcon, ActivityIcon, ArrowUpIcon, ArrowDownIcon, RotateCcwIcon, CheckSquareIcon, XIcon, AlertTriangle, Info } from 'lucide-react'
+import { RefreshCwIcon, ActivityIcon, ArrowUpIcon, ArrowDownIcon, RotateCcwIcon, CheckSquareIcon, XIcon, AlertTriangle, Info, EditIcon, CheckIcon } from 'lucide-react'
 import PipelineStatusDialog from '@/components/documents/PipelineStatusDialog'
 
 type StatusFilter = DocStatus | 'all';
@@ -244,6 +246,11 @@ export default function DocumentManager() {
   })
   const [statusCounts, setStatusCounts] = useState<Record<string, number>>({ all: 0 })
   const [isRefreshing, setIsRefreshing] = useState(false)
+
+  // Filename editing state
+  const [editingDocId, setEditingDocId] = useState<string | null>(null)
+  const [editingFileName, setEditingFileName] = useState<string>("")
+  const [isUpdatingFilename, setIsUpdatingFilename] = useState(false)
 
   // Sort state
   const [sortField, setSortField] = useState<SortField>('updated_at')
@@ -1051,6 +1058,32 @@ export default function DocumentManager() {
   }, [startPollingInterval])
 
   // Handle documents cleared callback with proper interval reset
+  const handleSaveFilename = useCallback(async (docId: string) => {
+    if (!editingFileName.trim()) {
+      toast.error(t('documentPanel.documentManager.errors.filenameEmpty') || 'Filename cannot be empty')
+      return
+    }
+
+    setIsUpdatingFilename(true)
+    try {
+      await updateDocumentFilename(docId, editingFileName.trim())
+      toast.success(t('documentPanel.documentManager.filenameUpdated') || 'Filename updated successfully')
+      setEditingDocId(null)
+      setEditingFileName("")
+      // Refresh the document list to show the updated filename
+      // Use current page to ensure we see the update immediately
+      await handleIntelligentRefresh(pagination.page)
+      // Also update the current page docs state directly if the document is on current page
+      setCurrentPageDocs(prev => prev.map(doc => 
+        doc.id === docId ? { ...doc, file_path: editingFileName.trim() } : doc
+      ))
+    } catch (error) {
+      toast.error(errorMessage(error))
+    } finally {
+      setIsUpdatingFilename(false)
+    }
+  }, [editingFileName, handleIntelligentRefresh, pagination.page, t])
+
   const handleDocumentsCleared = useCallback(async () => {
     // Clear current polling interval
     clearPollingInterval();
@@ -1377,14 +1410,68 @@ export default function DocumentManager() {
                           <TableCell className="truncate font-mono overflow-visible max-w-[250px]">
                             {showFileName ? (
                               <>
-                                <div className="group relative overflow-visible tooltip-container">
-                                  <div className="truncate">
-                                    {getDisplayFileName(doc, 30)}
+                                {editingDocId === doc.id ? (
+                                  <div className="flex items-center gap-2">
+                                    <input
+                                      type="text"
+                                      value={editingFileName}
+                                      onChange={(e) => setEditingFileName(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          handleSaveFilename(doc.id)
+                                        } else if (e.key === 'Escape') {
+                                          setEditingDocId(null)
+                                          setEditingFileName("")
+                                        }
+                                      }}
+                                      className="flex-1 px-2 py-1 text-sm border rounded focus:outline-none focus:ring-2 focus:ring-primary"
+                                      autoFocus
+                                      disabled={isUpdatingFilename}
+                                    />
+                                    <Button
+                                      size="icon"
+                                      variant="ghost"
+                                      className="h-6 w-6"
+                                      onClick={() => handleSaveFilename(doc.id)}
+                                      disabled={isUpdatingFilename}
+                                    >
+                                      <CheckIcon className="h-4 w-4 text-green-600" />
+                                    </Button>
+                                    <Button
+                                      size="icon"
+                                      variant="ghost"
+                                      className="h-6 w-6"
+                                      onClick={() => {
+                                        setEditingDocId(null)
+                                        setEditingFileName("")
+                                      }}
+                                      disabled={isUpdatingFilename}
+                                    >
+                                      <XIcon className="h-4 w-4 text-red-600" />
+                                    </Button>
                                   </div>
-                                  <div className="invisible group-hover:visible tooltip">
-                                    {doc.file_path}
+                                ) : (
+                                  <div className="group relative overflow-visible tooltip-container flex items-center gap-2">
+                                    <div className="truncate flex-1">
+                                      {getDisplayFileName(doc, 30)}
+                                    </div>
+                                    <Button
+                                      size="icon"
+                                      variant="ghost"
+                                      className="h-6 w-6 opacity-0 group-hover:opacity-100 transition-opacity"
+                                      onClick={() => {
+                                        setEditingDocId(doc.id)
+                                        setEditingFileName(doc.file_path || getDisplayFileName(doc, 100))
+                                      }}
+                                      title={t('documentPanel.documentManager.editFileName') || 'Edit filename'}
+                                    >
+                                      <EditIcon className="h-3 w-3" />
+                                    </Button>
+                                    <div className="invisible group-hover:visible tooltip">
+                                      {doc.file_path}
+                                    </div>
                                   </div>
-                                </div>
+                                )}
                                 <div className="text-xs text-gray-500">{doc.id}</div>
                               </>
                             ) : (

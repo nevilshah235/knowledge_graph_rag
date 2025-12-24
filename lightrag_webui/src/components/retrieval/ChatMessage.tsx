@@ -1,7 +1,8 @@
 import { ReactNode, useEffect, useMemo, useRef, memo, useState } from 'react' // Import useMemo
-import { Message } from '@/api/lightrag'
+import { Message, ReferenceItem } from '@/api/lightrag' // Import ReferenceItem
 import useTheme from '@/hooks/useTheme'
 import { cn } from '@/lib/utils'
+import { backendBaseUrl } from '@/lib/constants' // Import backendBaseUrl for hyperlink conversion
 
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -28,6 +29,8 @@ interface KaTeXOptions {
   errorCallback?: (error: string, latex: string) => void;
 }
 
+import { ReferenceItem } from '@/api/lightrag'
+
 export type MessageWithError = Message & {
   id: string // Unique identifier for stable React keys
   isError?: boolean
@@ -42,6 +45,7 @@ export type MessageWithError = Message & {
    * Used to prevent red error text during streaming of incomplete LaTeX formulas.
    */
   latexRendered?: boolean
+  references?: ReferenceItem[]
 }
 
 // Restore original component definition and export
@@ -92,6 +96,44 @@ export const ChatMessage = ({
     loadKaTeX();
   }, []);
 
+  // Helper function to normalize hyperlink format (backward compatibility)
+  // Converts old ?page=X format to #page=X format for browser PDF compatibility
+  const normalizeHyperlink = (url: string): string => {
+    try {
+      // Check if URL has ?page=X query parameter (old format)
+      // Handle both relative and absolute URLs
+      const baseUrl = url.startsWith('/') 
+        ? `${window.location.protocol}//${window.location.host}${url}`
+        : url.startsWith('http')
+        ? url
+        : `${window.location.origin}${url.startsWith('/') ? '' : '/'}${url}`
+      
+      const urlObj = new URL(baseUrl)
+      const pageParam = urlObj.searchParams.get('page')
+      
+      if (pageParam) {
+        // Remove page from query params
+        urlObj.searchParams.delete('page')
+        
+        // Add as hash fragment (browser-compatible format)
+        // If hash already exists, preserve it, otherwise add #page=X
+        if (!urlObj.hash || !urlObj.hash.includes('page=')) {
+          urlObj.hash = `#page=${pageParam}`
+        }
+        
+        // Return the normalized URL (relative path for same-origin, full URL for external)
+        return url.startsWith('/') 
+          ? urlObj.pathname + urlObj.search + urlObj.hash
+          : urlObj.toString()
+      }
+    } catch (e) {
+      // If URL parsing fails, return original URL
+      console.warn('[ChatMessage] Failed to normalize hyperlink:', url, e)
+    }
+    
+    return url
+  }
+
   const mainMarkdownComponents = useMemo(() => ({
     code: (props: any) => {
       const { inline, className, children, ...restProps } = props;
@@ -136,8 +178,226 @@ export const ChatMessage = ({
     h4: ({ children }: { children?: ReactNode }) => <h4 className="text-base font-semibold mt-3 mb-2">{children}</h4>,
     ul: ({ children }: { children?: ReactNode }) => <ul className="list-disc pl-5 my-2">{children}</ul>,
     ol: ({ children }: { children?: ReactNode }) => <ol className="list-decimal pl-5 my-2">{children}</ol>,
-    li: ({ children }: { children?: ReactNode }) => <li className="my-1">{children}</li>
-  }), [message.mermaidRendered, message.role]);
+    li: ({ children }: { children?: ReactNode }) => {
+      // Helper function to recursively extract text from React nodes
+      // Handles all ReactMarkdown node types: text nodes, paragraph nodes, etc.
+      const extractText = (node: ReactNode): string => {
+        if (typeof node === 'string') {
+          return node
+        }
+        if (typeof node === 'number') {
+          return String(node)
+        }
+        if (node === null || node === undefined) {
+          return ''
+        }
+        if (Array.isArray(node)) {
+          return node.map(extractText).join('')
+        }
+        if (typeof node === 'object') {
+          // Handle React elements
+          if ('props' in node && node.props) {
+            // Extract children from props
+            if (node.props.children !== undefined) {
+              return extractText(node.props.children)
+            }
+          }
+          // Handle other object types that might contain text
+          if ('children' in node && (node as any).children) {
+            return extractText((node as any).children)
+          }
+        }
+        return ''
+      }
+      
+      // Extract full text content from children
+      const content = extractText(children).trim()
+      
+      // Debug logging (always enabled for troubleshooting)
+      if (content) {
+        const isCitationLike = /^\s*[-*]\s*\[\d+\]/.test(content)
+        if (isCitationLike) {
+          console.log('[ChatMessage] Citation handler - extracted content:', content)
+          console.log('[ChatMessage] Citation handler - children type:', typeof children)
+          console.log('[ChatMessage] Citation handler - message.references:', message.references)
+        }
+      }
+      
+        // Match citations with optional * or - prefix, and handle page numbers
+        // Pattern: `- [2] 202511-Toastmaster.pdf (p. 22-23)` or `* [1] Document (pp. 5-7)` or `[1] Document (p. 24)`
+        // Also handle: `- [2] 202511-Toastmaster.pdf (p. 24-25)` (with dash in page range)
+        const citationPattern = /^\s*[-*]?\s*\[(\d+)\]\s*(.+?)(?:\s*\(p\.\s*(\d+)(?:-(\d+))?\)|\s*\(pp\.\s*(\d+)-(\d+)\))?\s*$/
+        const match = content.match(citationPattern)
+      
+      if (match) {
+        const [, refId, docTitle, singlePage, singlePageEnd, startPage, endPage] = match
+        
+        // Handle both (p. X) and (p. X-Y) formats
+        const pageNum = singlePage || startPage
+        const pageEnd = singlePageEnd || endPage
+        const pageInfo = pageNum 
+          ? (pageEnd ? ` (pp. ${pageNum}-${pageEnd})` : ` (p. ${pageNum})`)
+          : ''
+        const prefix = content.trim().startsWith('-') ? '-' : '*'
+        
+        // Try to find reference in message.references to get hyperlink
+        const references = message.references || []
+        const reference = references.find((ref) => ref.reference_id === refId)
+        
+        // Debug logging (always enabled for troubleshooting)
+        console.log('[ChatMessage] Citation matched - refId:', refId)
+        console.log('[ChatMessage] Available references:', references.map(r => ({ id: r.reference_id, file: r.file_path, hasLink: !!r.hyperlink })))
+        console.log('[ChatMessage] Reference found:', !!reference)
+        if (reference) {
+          console.log('[ChatMessage] Reference data:', { 
+            reference_id: reference.reference_id, 
+            file_path: reference.file_path, 
+            hyperlink: reference.hyperlink,
+            page_numbers: reference.page_numbers 
+          })
+        }
+        
+        // Use hyperlink from reference if available
+        // The backend should provide hyperlink in the format: /documents/{doc_id}/view#page={page}
+        let hyperlink = reference?.hyperlink
+        
+        // If no hyperlink but we have a reference, we can't construct it without doc_id
+        // The hyperlink should always come from the backend
+        if (!hyperlink) {
+          console.warn('[ChatMessage] No hyperlink found for reference:', refId, 'reference:', reference)
+          // Fallback: create a placeholder link (this shouldn't happen if backend is working correctly)
+          hyperlink = `#ref-${refId}`
+        } else {
+          // Convert relative URL to absolute URL using backend base URL
+          if (hyperlink.startsWith('/')) {
+            // Remove /api prefix if present (legacy support)
+            if (hyperlink.startsWith('/api/documents/')) {
+              hyperlink = hyperlink.replace('/api/documents/', '/documents/')
+            }
+            // Relative path - prepend backend base URL
+            hyperlink = `${backendBaseUrl}${hyperlink}`
+            console.log('[ChatMessage] Converted relative hyperlink to absolute:', hyperlink)
+          }
+          // If it's already a full URL, use it as-is
+          
+          // Normalize hyperlink: convert old ?page=X format to #page=X (backward compatibility)
+          hyperlink = normalizeHyperlink(hyperlink)
+          
+          // Add JWT token to hyperlink for authentication
+          // IMPORTANT: Query parameters must come BEFORE hash fragments in URLs
+          const token = localStorage.getItem('LIGHTRAG-API-TOKEN')
+          if (token && hyperlink.includes('/documents/') && hyperlink.includes('/view')) {
+            // Check if URL has a hash fragment
+            const hashIndex = hyperlink.indexOf('#')
+            if (hashIndex !== -1) {
+              // Extract base URL and hash fragment
+              const baseUrl = hyperlink.substring(0, hashIndex)
+              const hashFragment = hyperlink.substring(hashIndex)
+              // Add token to base URL (before hash)
+              const separator = baseUrl.includes('?') ? '&' : '?'
+              hyperlink = `${baseUrl}${separator}token=${encodeURIComponent(token)}${hashFragment}`
+            } else {
+              // No hash fragment, add token normally
+              const separator = hyperlink.includes('?') ? '&' : '?'
+              hyperlink = `${hyperlink}${separator}token=${encodeURIComponent(token)}`
+            }
+          }
+        }
+        
+        return (
+          <li className="my-1">
+            <span className="text-foreground">
+              {prefix} [
+              <a
+                href={hyperlink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-primary hover:underline font-medium cursor-pointer"
+                onClick={(e) => {
+                  e.preventDefault()
+                  window.open(hyperlink, '_blank', 'noopener,noreferrer')
+                }}
+              >
+                {refId}
+              </a>
+              ] {docTitle}{pageInfo}
+            </span>
+          </li>
+        )
+      }
+      
+      // Regular list item
+      return <li className="my-1">{children}</li>
+    },
+    a: ({ href, children }: { href?: string; children?: ReactNode }) => {
+      // Check if it's a citation link (e.g., [1])
+      const citationMatch = children && Array.isArray(children) && typeof children[0] === 'string'
+        ? children[0].match(/^\[(\d+)\]$/)
+        : null;
+
+      if (citationMatch && message.references) {
+        const refId = citationMatch[1];
+        const reference = message.references.find((ref) => ref.reference_id === refId);
+        if (reference && reference.hyperlink) {
+          // Convert relative URL to absolute URL
+          let fullHyperlink = reference.hyperlink
+          if (fullHyperlink.startsWith('/')) {
+            // Remove /api prefix if present (legacy support)
+            if (fullHyperlink.startsWith('/api/documents/')) {
+              fullHyperlink = fullHyperlink.replace('/api/documents/', '/documents/')
+            }
+            fullHyperlink = `${backendBaseUrl}${fullHyperlink}`
+          }
+          
+          // Normalize hyperlink: convert old ?page=X format to #page=X (backward compatibility)
+          fullHyperlink = normalizeHyperlink(fullHyperlink)
+          
+          // Add JWT token to hyperlink for authentication
+          // IMPORTANT: Query parameters must come BEFORE hash fragments in URLs
+          const token = localStorage.getItem('LIGHTRAG-API-TOKEN')
+          if (token && fullHyperlink.includes('/documents/') && fullHyperlink.includes('/view')) {
+            // Check if URL has a hash fragment
+            const hashIndex = fullHyperlink.indexOf('#')
+            if (hashIndex !== -1) {
+              // Extract base URL and hash fragment
+              const baseUrl = fullHyperlink.substring(0, hashIndex)
+              const hashFragment = fullHyperlink.substring(hashIndex)
+              // Add token to base URL (before hash)
+              const separator = baseUrl.includes('?') ? '&' : '?'
+              fullHyperlink = `${baseUrl}${separator}token=${encodeURIComponent(token)}${hashFragment}`
+            } else {
+              // No hash fragment, add token normally
+              const separator = fullHyperlink.includes('?') ? '&' : '?'
+              fullHyperlink = `${fullHyperlink}${separator}token=${encodeURIComponent(token)}`
+            }
+          }
+          
+          return (
+            <a
+              href={fullHyperlink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-blue-500 hover:underline dark:text-blue-400 cursor-pointer"
+              title={`${reference.file_path}${reference.page_numbers && reference.page_numbers.length > 0 ? ` (p. ${reference.page_numbers.join(', ')})` : ''}`}
+              onClick={(e) => {
+                e.preventDefault()
+                console.log('[ChatMessage] Opening citation hyperlink:', fullHyperlink)
+                window.open(fullHyperlink, '_blank', 'noopener,noreferrer')
+              }}
+            >
+              {children}
+            </a>
+          );
+        }
+      }
+      // Default anchor tag for other links
+      let fullHref = href
+      if (href && href.startsWith('/')) {
+        fullHref = `${backendBaseUrl}${href}`
+      }
+      return <a href={fullHref || href} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline dark:text-blue-400">{children}</a>;
+    }
+  }), [message.mermaidRendered, message.role, message.references]);
 
   const thinkingMarkdownComponents = useMemo(() => ({
     code: (props: any) => (<CodeHighlight {...props} renderAsDiagram={message.mermaidRendered ?? false} messageRole={message.role} />)
