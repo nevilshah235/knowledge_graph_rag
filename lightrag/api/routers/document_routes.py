@@ -19,7 +19,10 @@ from fastapi import (
     File,
     HTTPException,
     UploadFile,
+    Query,
+    status,
 )
+from starlette.requests import Request
 from pydantic import BaseModel, Field, field_validator
 
 from lightrag import LightRAG
@@ -29,8 +32,19 @@ from lightrag.utils import (
     compute_mdhash_id,
     sanitize_text_for_encoding,
 )
-from lightrag.api.utils_api import get_combined_auth_dependency
-from ..config import global_args
+from lightrag.api.utils_api import get_combined_auth_dependency, auth_configured
+from lightrag.api.auth import auth_handler
+from ..config import (
+    global_args,
+    MINIO_ENDPOINT,
+    MINIO_PUBLIC_ENDPOINT,
+    MINIO_ACCESS_KEY,
+    MINIO_SECRET_KEY,
+    MINIO_BUCKET,
+    MINIO_SECURE,
+    MINIO_PRESIGNED_URL_EXPIRY,
+)
+from fastapi.responses import RedirectResponse
 
 
 @lru_cache(maxsize=1)
@@ -448,7 +462,9 @@ class DocStatusResponse(BaseModel):
     metadata: Optional[dict[str, Any]] = Field(
         default=None, description="Additional metadata about the document"
     )
-    file_path: str = Field(description="Path to the document file")
+    file_path: Optional[str] = Field(
+        default=None, description="Path to the document file"
+    )
 
     class Config:
         json_schema_extra = {
@@ -699,6 +715,20 @@ class PaginatedDocsResponse(BaseModel):
         }
 
 
+class UpdateDocumentFilenameRequest(BaseModel):
+    """Request model for updating document filename"""
+    doc_id: str = Field(description="Document ID to update")
+    file_path: str = Field(description="New file path/filename")
+
+
+class UpdateDocumentFilenameResponse(BaseModel):
+    """Response model for updating document filename"""
+    status: str = Field(description="Operation status")
+    message: str = Field(description="Response message")
+    doc_id: str = Field(description="Updated document ID")
+    file_path: str = Field(description="Updated file path")
+
+
 class StatusCountsResponse(BaseModel):
     """Response model for document status counts
 
@@ -945,7 +975,7 @@ def _convert_with_docling(file_path: Path) -> str:
     return result.document.export_to_markdown()
 
 
-def _extract_pdf_pypdf(file_bytes: bytes, password: str = None) -> str:
+def _extract_pdf_pypdf(file_bytes: bytes, password: str = None) -> dict[str, Any]:
     """Extract PDF content using pypdf (synchronous).
 
     Args:
@@ -953,7 +983,9 @@ def _extract_pdf_pypdf(file_bytes: bytes, password: str = None) -> str:
         password: Optional password for encrypted PDFs
 
     Returns:
-        str: Extracted text content
+        dict: Contains "content" (str) and "page_boundaries" (list[dict])
+            - content: Extracted text content
+            - page_boundaries: List of dicts with {"page": int, "start_char": int, "end_char": int}
 
     Raises:
         Exception: If PDF is encrypted and password is incorrect or missing
@@ -965,19 +997,41 @@ def _extract_pdf_pypdf(file_bytes: bytes, password: str = None) -> str:
 
     # Check if PDF is encrypted
     if reader.is_encrypted:
-        if not password:
-            raise Exception("PDF is encrypted but no password provided")
-
-        decrypt_result = reader.decrypt(password)
+        # Try provided password, or empty string if no password provided
+        # Some PDFs are encrypted but use an empty password
+        decrypt_password = password if password else ""
+        
+        decrypt_result = reader.decrypt(decrypt_password)
         if decrypt_result == 0:
-            raise Exception("Incorrect PDF password")
+            # Decryption failed - could be wrong password or truly encrypted
+            if password:
+                raise Exception("Incorrect PDF password")
+            else:
+                raise Exception("PDF is encrypted but no password provided and empty password failed")
 
-    # Extract text from all pages
+    # Extract text from all pages and track page boundaries
     content = ""
-    for page in reader.pages:
-        content += page.extract_text() + "\n"
+    page_boundaries = []
+    current_char_pos = 0
+    
+    for page_num, page in enumerate(reader.pages, start=1):
+        page_text = page.extract_text() + "\n"
+        page_start = current_char_pos
+        page_end = current_char_pos + len(page_text)
+        
+        page_boundaries.append({
+            "page": page_num,
+            "start_char": page_start,
+            "end_char": page_end
+        })
+        
+        content += page_text
+        current_char_pos = page_end
 
-    return content
+    return {
+        "content": content,
+        "page_boundaries": page_boundaries
+    }
 
 
 def _extract_docx(file_bytes: bytes) -> str:
@@ -1262,6 +1316,9 @@ async def pipeline_enqueue_file(
             )
             return False, track_id
 
+        # Initialize page_boundaries for PDF files
+        page_boundaries = None
+        
         # Process based on file type
         try:
             match ext:
@@ -1367,6 +1424,8 @@ async def pipeline_enqueue_file(
                             content = await asyncio.to_thread(
                                 _convert_with_docling, file_path
                             )
+                            # DOCLING doesn't return page boundaries yet, so set to None
+                            page_boundaries = None
                         else:
                             if (
                                 global_args.document_loading_engine == "DOCLING"
@@ -1376,11 +1435,19 @@ async def pipeline_enqueue_file(
                                     f"DOCLING engine configured but not available for {file_path.name}. Falling back to pypdf."
                                 )
                             # Use pypdf (non-blocking via to_thread)
-                            content = await asyncio.to_thread(
+                            pdf_result = await asyncio.to_thread(
                                 _extract_pdf_pypdf,
                                 file,
                                 global_args.pdf_decrypt_password,
                             )
+                            # Extract content and page boundaries from result
+                            if isinstance(pdf_result, dict):
+                                content = pdf_result["content"]
+                                page_boundaries = pdf_result.get("page_boundaries")
+                            else:
+                                # Fallback for old format (shouldn't happen)
+                                content = pdf_result
+                                page_boundaries = None
                     except Exception as e:
                         error_files = [
                             {
@@ -1559,35 +1626,121 @@ async def pipeline_enqueue_file(
 
             try:
                 await rag.apipeline_enqueue_documents(
-                    content, file_paths=file_path.name, track_id=track_id
+                    content, file_paths=file_path.name, track_id=track_id, page_boundaries=page_boundaries
                 )
 
                 logger.info(
                     f"Successfully extracted and enqueued file: {file_path.name}"
                 )
 
-                # Move file to __enqueued__ directory after enqueuing
-                try:
-                    enqueued_dir = file_path.parent / "__enqueued__"
-                    enqueued_dir.mkdir(exist_ok=True)
+                # Try to upload to MinIO and delete local file
+                # If MinIO is not configured, fall back to moving to __enqueued__
+                minio_uploaded = False
+                if MINIO_ENDPOINT and MINIO_ACCESS_KEY and MINIO_SECRET_KEY and MINIO_BUCKET:
+                    try:
+                        from minio import Minio
+                        from minio.error import S3Error
+                        
+                        # Get doc_id by searching documents with matching file_path and track_id
+                        # Search in pending status first (most likely right after enqueuing)
+                        doc_id = None
+                        try:
+                            docs_by_track = await rag.doc_status.get_docs_by_track_id(track_id)
+                            for d_id, d_status in docs_by_track.items():
+                                d_file_path = d_status.file_path if hasattr(d_status, 'file_path') else (d_status.get('file_path', '') if isinstance(d_status, dict) else '')
+                                if d_file_path == file_path.name:
+                                    doc_id = d_id
+                                    break
+                        except Exception as e:
+                            logger.debug(f"Error getting docs by track_id {track_id}: {e}")
+                        
+                        # If not found by track_id, try searching by file_path in all statuses
+                        if not doc_id:
+                            for doc_status in ["pending", "processing", "processed"]:
+                                try:
+                                    all_docs = await rag.doc_status.get_docs_by_status(doc_status)
+                                    for d_id, d_status in all_docs.items():
+                                        d_file_path = d_status.file_path if hasattr(d_status, 'file_path') else (d_status.get('file_path', '') if isinstance(d_status, dict) else '')
+                                        if d_file_path == file_path.name:
+                                            doc_id = d_id
+                                            break
+                                    if doc_id:
+                                        break
+                                except Exception:
+                                    continue
+                        
+                        if doc_id:
+                            # Initialize MinIO client
+                            minio_client = Minio(
+                                MINIO_ENDPOINT,
+                                access_key=MINIO_ACCESS_KEY,
+                                secret_key=MINIO_SECRET_KEY,
+                                secure=MINIO_SECURE,
+                            )
+                            
+                            # Ensure bucket exists
+                            if not minio_client.bucket_exists(MINIO_BUCKET):
+                                minio_client.make_bucket(MINIO_BUCKET)
+                            
+                            # Upload file to MinIO with object name: {doc_id}/{filename}
+                            object_name = f"{doc_id}/{file_path.name}"
+                            
+                            # Read file content for upload
+                            file_stat = file_path.stat()
+                            with open(file_path, "rb") as file_data:
+                                minio_client.put_object(
+                                    MINIO_BUCKET,
+                                    object_name,
+                                    file_data,
+                                    file_stat.st_size,
+                                    content_type="application/octet-stream",
+                                )
+                            
+                            logger.info(f"Uploaded file {file_path.name} to MinIO: {object_name}")
+                            
+                            # Delete local file after successful upload
+                            try:
+                                file_path.unlink()
+                                logger.info(f"Deleted local file after MinIO upload: {file_path.name}")
+                                minio_uploaded = True
+                            except Exception as delete_error:
+                                logger.error(f"Failed to delete local file {file_path.name} after MinIO upload: {delete_error}")
+                                # File is in MinIO, so we can continue
+                                minio_uploaded = True
+                        else:
+                            logger.warning(f"Could not find doc_id for file {file_path.name} with track_id {track_id}, skipping MinIO upload")
+                            
+                    except ImportError:
+                        logger.warning("MinIO client not available, falling back to local storage")
+                    except S3Error as e:
+                        logger.error(f"MinIO error uploading {file_path.name}: {e}, keeping file locally")
+                    except Exception as e:
+                        logger.error(f"Error uploading {file_path.name} to MinIO: {e}, keeping file locally")
+                        logger.error(traceback.format_exc())
+                
+                # If MinIO upload failed or not configured, move to __enqueued__ directory
+                if not minio_uploaded:
+                    try:
+                        enqueued_dir = file_path.parent / "__enqueued__"
+                        enqueued_dir.mkdir(exist_ok=True)
 
-                    # Generate unique filename to avoid conflicts
-                    unique_filename = get_unique_filename_in_enqueued(
-                        enqueued_dir, file_path.name
-                    )
-                    target_path = enqueued_dir / unique_filename
+                        # Generate unique filename to avoid conflicts
+                        unique_filename = get_unique_filename_in_enqueued(
+                            enqueued_dir, file_path.name
+                        )
+                        target_path = enqueued_dir / unique_filename
 
-                    # Move the file
-                    file_path.rename(target_path)
-                    logger.debug(
-                        f"Moved file to enqueued directory: {file_path.name} -> {unique_filename}"
-                    )
+                        # Move the file
+                        file_path.rename(target_path)
+                        logger.debug(
+                            f"Moved file to enqueued directory: {file_path.name} -> {unique_filename}"
+                        )
 
-                except Exception as move_error:
-                    logger.error(
-                        f"Failed to move file {file_path.name} to __enqueued__ directory: {move_error}"
-                    )
-                    # Don't affect the main function's success status
+                    except Exception as move_error:
+                        logger.error(
+                            f"Failed to move file {file_path.name} to __enqueued__ directory: {move_error}"
+                        )
+                        # Don't affect the main function's success status
 
                 return True, track_id
 
@@ -1873,110 +2026,79 @@ async def background_delete_documents(
                     async with pipeline_status_lock:
                         pipeline_status["history_messages"].append(success_msg)
 
-                    # Handle file deletion if requested and file_path is available
+                    # Handle file deletion from MinIO if requested and file_path is available
                     if (
                         delete_file
                         and result.file_path
                         and result.file_path != "unknown_source"
                     ):
                         try:
-                            deleted_files = []
-                            # SECURITY FIX: Use secure path validation to prevent arbitrary file deletion
-                            safe_file_path = validate_file_path_security(
-                                result.file_path, doc_manager.input_dir
-                            )
-
-                            if safe_file_path is None:
-                                # Security violation detected - log and skip file deletion
-                                security_msg = f"Security violation: Unsafe file path detected for deletion - {result.file_path}"
-                                logger.warning(security_msg)
-                                async with pipeline_status_lock:
-                                    pipeline_status["latest_message"] = security_msg
-                                    pipeline_status["history_messages"].append(
-                                        security_msg
+                            # Delete from MinIO if configured
+                            if MINIO_ENDPOINT and MINIO_ACCESS_KEY and MINIO_SECRET_KEY and MINIO_BUCKET:
+                                try:
+                                    from minio import Minio
+                                    from minio.error import S3Error
+                                    
+                                    minio_client = Minio(
+                                        MINIO_ENDPOINT,
+    MINIO_PUBLIC_ENDPOINT,
+                                        access_key=MINIO_ACCESS_KEY,
+                                        secret_key=MINIO_SECRET_KEY,
+                                        secure=MINIO_SECURE,
                                     )
-                            else:
-                                # check and delete files from input_dir directory
-                                if safe_file_path.exists():
+                                    
+                                    # Use object name format: {doc_id}/{filename}
+                                    object_name = f"{doc_id}/{Path(result.file_path).name}"
+                                    
                                     try:
-                                        safe_file_path.unlink()
-                                        deleted_files.append(safe_file_path.name)
-                                        file_delete_msg = f"Successfully deleted input_dir file: {result.file_path}"
+                                        minio_client.remove_object(MINIO_BUCKET, object_name)
+                                        file_delete_msg = f"Successfully deleted file from MinIO: {object_name}"
                                         logger.info(file_delete_msg)
                                         async with pipeline_status_lock:
-                                            pipeline_status["latest_message"] = (
-                                                file_delete_msg
-                                            )
-                                            pipeline_status["history_messages"].append(
-                                                file_delete_msg
-                                            )
-                                    except Exception as file_error:
-                                        file_error_msg = f"Failed to delete input_dir file {result.file_path}: {str(file_error)}"
-                                        logger.debug(file_error_msg)
-                                        async with pipeline_status_lock:
-                                            pipeline_status["latest_message"] = (
-                                                file_error_msg
-                                            )
-                                            pipeline_status["history_messages"].append(
-                                                file_error_msg
-                                            )
-
-                                # Also check and delete files from __enqueued__ directory
-                                enqueued_dir = doc_manager.input_dir / "__enqueued__"
-                                if enqueued_dir.exists():
-                                    # SECURITY FIX: Validate that the file path is safe before processing
-                                    # Only proceed if the original path validation passed
-                                    base_name = Path(result.file_path).stem
-                                    extension = Path(result.file_path).suffix
-
-                                    # Search for exact match and files with numeric suffixes
-                                    for enqueued_file in enqueued_dir.glob(
-                                        f"{base_name}*{extension}"
-                                    ):
-                                        # Additional security check: ensure enqueued file is within enqueued directory
-                                        safe_enqueued_path = (
-                                            validate_file_path_security(
-                                                enqueued_file.name, enqueued_dir
-                                            )
-                                        )
-                                        if safe_enqueued_path is not None:
-                                            try:
-                                                enqueued_file.unlink()
-                                                deleted_files.append(enqueued_file.name)
-                                                logger.info(
-                                                    f"Successfully deleted enqueued file: {enqueued_file.name}"
-                                                )
-                                            except Exception as enqueued_error:
-                                                file_error_msg = f"Failed to delete enqueued file {enqueued_file.name}: {str(enqueued_error)}"
-                                                logger.debug(file_error_msg)
-                                                async with pipeline_status_lock:
-                                                    pipeline_status[
-                                                        "latest_message"
-                                                    ] = file_error_msg
-                                                    pipeline_status[
-                                                        "history_messages"
-                                                    ].append(file_error_msg)
+                                            pipeline_status["latest_message"] = file_delete_msg
+                                            pipeline_status["history_messages"].append(file_delete_msg)
+                                    except S3Error as e:
+                                        if e.code == "NoSuchKey":
+                                            file_delete_msg = f"File not found in MinIO (may have been already deleted): {object_name}"
+                                            logger.warning(file_delete_msg)
                                         else:
-                                            security_msg = f"Security violation: Unsafe enqueued file path detected - {enqueued_file.name}"
-                                            logger.warning(security_msg)
-
-                            if deleted_files == []:
-                                file_error_msg = f"File deletion skipped, missing or unsafe file: {result.file_path}"
+                                            file_delete_msg = f"Failed to delete file from MinIO {object_name}: {str(e)}"
+                                            logger.error(file_delete_msg)
+                                        async with pipeline_status_lock:
+                                            pipeline_status["latest_message"] = file_delete_msg
+                                            pipeline_status["history_messages"].append(file_delete_msg)
+                                    except Exception as minio_error:
+                                        file_error_msg = f"Error deleting file from MinIO {object_name}: {str(minio_error)}"
+                                        logger.error(file_error_msg)
+                                        async with pipeline_status_lock:
+                                            pipeline_status["latest_message"] = file_error_msg
+                                            pipeline_status["history_messages"].append(file_error_msg)
+                                except ImportError:
+                                    file_error_msg = "MinIO client not available for file deletion"
+                                    logger.warning(file_error_msg)
+                                    async with pipeline_status_lock:
+                                        pipeline_status["latest_message"] = file_error_msg
+                                        pipeline_status["history_messages"].append(file_error_msg)
+                                except Exception as minio_init_error:
+                                    file_error_msg = f"Error initializing MinIO client for file deletion: {str(minio_init_error)}"
+                                    logger.error(file_error_msg)
+                                    async with pipeline_status_lock:
+                                        pipeline_status["latest_message"] = file_error_msg
+                                        pipeline_status["history_messages"].append(file_error_msg)
+                            else:
+                                # MinIO not configured, skip file deletion
+                                file_error_msg = "MinIO not configured, skipping file deletion"
                                 logger.warning(file_error_msg)
                                 async with pipeline_status_lock:
                                     pipeline_status["latest_message"] = file_error_msg
-                                    pipeline_status["history_messages"].append(
-                                        file_error_msg
-                                    )
+                                    pipeline_status["history_messages"].append(file_error_msg)
 
                         except Exception as file_error:
                             file_error_msg = f"Failed to delete file {result.file_path}: {str(file_error)}"
                             logger.error(file_error_msg)
                             async with pipeline_status_lock:
                                 pipeline_status["latest_message"] = file_error_msg
-                                pipeline_status["history_messages"].append(
-                                    file_error_msg
-                                )
+                                pipeline_status["history_messages"].append(file_error_msg)
                     elif delete_file:
                         no_file_msg = (
                             f"File deletion skipped, missing file path: {doc_id}"
@@ -2039,6 +2161,8 @@ def create_document_routes(
 ):
     # Create combined auth dependency for document routes
     combined_auth = get_combined_auth_dependency(api_key)
+    # Capture api_key for use in view_document_auth
+    api_key_for_auth = api_key
 
     @router.post(
         "/scan", response_model=ScanResponse, dependencies=[Depends(combined_auth)]
@@ -2681,7 +2805,7 @@ def create_document_routes(
                             chunks_count=doc_status.chunks_count,
                             error_msg=doc_status.error_msg,
                             metadata=doc_status.metadata,
-                            file_path=doc_status.file_path,
+                            file_path=doc_status.file_path or None,
                         )
                     )
 
@@ -2943,7 +3067,7 @@ def create_document_routes(
                         chunks_count=doc_status.chunks_count,
                         error_msg=doc_status.error_msg,
                         metadata=doc_status.metadata,
-                        file_path=doc_status.file_path,
+                        file_path=doc_status.file_path or None,
                     )
                 )
 
@@ -3024,7 +3148,7 @@ def create_document_routes(
                         chunks_count=doc.chunks_count,
                         error_msg=doc.error_msg,
                         metadata=doc.metadata,
-                        file_path=doc.file_path,
+                        file_path=doc.file_path or None,
                     )
                 )
 
@@ -3127,6 +3251,173 @@ def create_document_routes(
             raise HTTPException(status_code=500, detail=str(e))
 
     @router.post(
+        "/reprocess_all",
+        response_model=ReprocessResponse,
+        dependencies=[Depends(combined_auth)],
+    )
+    async def reprocess_all_documents(background_tasks: BackgroundTasks):
+        """
+        Force reprocess all documents, including PROCESSED ones.
+
+        This endpoint resets all PROCESSED documents to PENDING status and then triggers
+        the document processing pipeline. This is useful when:
+        - Documents need to be reprocessed with new extraction logic (e.g., page numbers)
+        - You want to update chunks with additional metadata
+        - Documents were processed before certain features were added
+
+        The processing happens in the background and can be monitored by checking the
+        pipeline status. The reprocessed documents retain their original track_id from
+        initial upload, so use their original track_id to monitor progress.
+
+        Returns:
+            ReprocessResponse: Response with status and message.
+                track_id is always empty string because reprocessed documents retain
+                their original track_id from initial upload.
+
+        Raises:
+            HTTPException: If an error occurs while initiating reprocessing (500).
+        """
+        try:
+            from lightrag.base import DocStatus
+            from datetime import datetime, timezone
+
+            # Get all PROCESSED documents
+            processed_docs = await rag.doc_status.get_docs_by_status(DocStatus.PROCESSED)
+            
+            if not processed_docs:
+                logger.info("No PROCESSED documents found to reprocess")
+                return ReprocessResponse(
+                    status="reprocessing_started",
+                    message="No PROCESSED documents found to reprocess.",
+                )
+
+            # Reset all PROCESSED documents to PENDING status
+            docs_to_reset = {}
+            for doc_id, status_doc in processed_docs.items():
+                docs_to_reset[doc_id] = {
+                    "status": DocStatus.PENDING,
+                    "content_summary": status_doc.content_summary,
+                    "content_length": status_doc.content_length,
+                    "created_at": status_doc.created_at,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                    "file_path": getattr(status_doc, "file_path", "unknown_source"),
+                    "track_id": getattr(status_doc, "track_id", ""),
+                    # Clear any error messages and processing metadata
+                    "error_msg": "",
+                    "metadata": {},
+                }
+
+            # Update all documents in batch
+            await rag.doc_status.upsert(docs_to_reset)
+            logger.info(f"Reset {len(docs_to_reset)} PROCESSED documents to PENDING status")
+
+            # Start the reprocessing in the background
+            background_tasks.add_task(rag.apipeline_process_enqueue_documents)
+            logger.info("Reprocessing of all documents initiated")
+
+            return ReprocessResponse(
+                status="reprocessing_started",
+                message=f"Reprocessing of {len(docs_to_reset)} documents has been initiated in background. Documents retain their original track_id.",
+            )
+
+        except Exception as e:
+            logger.error(f"Error initiating reprocessing of all documents: {str(e)}")
+            logger.error(traceback.format_exc())
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @router.post(
+        "/reprocess_single/{doc_id}",
+        response_model=ReprocessResponse,
+        dependencies=[Depends(combined_auth)],
+    )
+    async def reprocess_single_document(
+        doc_id: str, background_tasks: BackgroundTasks
+    ):
+        """
+        Force reprocess a single document by deleting it from full_docs and re-extracting.
+
+        This endpoint:
+        1. Deletes the document from full_docs to force re-extraction from the original file
+        2. Resets the document status to PENDING
+        3. Triggers reprocessing in the background
+
+        This is useful for testing fixes (e.g., page_boundaries) on a single document
+        before reprocessing all documents.
+
+        Args:
+            doc_id: The document ID to reprocess
+
+        Returns:
+            ReprocessResponse: Response with status and message
+
+        Raises:
+            HTTPException: If document not found (404) or error occurs (500).
+        """
+        try:
+            from lightrag.base import DocStatus
+            from datetime import datetime, timezone
+
+            # Get the document status
+            status_doc = await rag.doc_status.get_by_id(doc_id)
+            if not status_doc:
+                raise HTTPException(
+                    status_code=404, detail=f"Document {doc_id} not found"
+                )
+
+            # Handle both dict and object formats
+            if isinstance(status_doc, dict):
+                file_path = status_doc.get("file_path", "unknown_source")
+                content_summary = status_doc.get("content_summary", "")
+                content_length = status_doc.get("content_length", 0)
+                created_at = status_doc.get("created_at", datetime.now(timezone.utc).isoformat())
+                track_id = status_doc.get("track_id", "")
+            else:
+                file_path = getattr(status_doc, "file_path", "unknown_source")
+                content_summary = getattr(status_doc, "content_summary", "")
+                content_length = getattr(status_doc, "content_length", 0)
+                created_at = getattr(status_doc, "created_at", datetime.now(timezone.utc).isoformat())
+                track_id = getattr(status_doc, "track_id", "")
+
+            # Delete from full_docs to force re-extraction
+            await rag.full_docs.delete([doc_id])
+            await rag.full_docs.index_done_callback()  # Persist deletion
+            logger.info(f"Deleted document {doc_id} from full_docs to force re-extraction")
+
+            # Reset document status to PENDING
+            docs_to_reset = {
+                doc_id: {
+                    "status": DocStatus.PENDING,
+                    "content_summary": content_summary,
+                    "content_length": content_length,
+                    "created_at": created_at,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                    "file_path": file_path,
+                    "track_id": track_id,
+                    "error_msg": "",
+                    "metadata": {},
+                }
+            }
+
+            await rag.doc_status.upsert(docs_to_reset)
+            logger.info(f"Reset document {doc_id} to PENDING status")
+
+            # Start reprocessing in the background
+            background_tasks.add_task(rag.apipeline_process_enqueue_documents)
+            logger.info(f"Reprocessing of document {doc_id} initiated")
+
+            return ReprocessResponse(
+                status="reprocessing_started",
+                message=f"Reprocessing of document {doc_id} ({file_path}) has been initiated. Document will be re-extracted from the original file.",
+            )
+
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Error initiating reprocessing of document {doc_id}: {str(e)}")
+            logger.error(traceback.format_exc())
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @router.post(
         "/cancel_pipeline",
         response_model=CancelPipelineResponse,
         dependencies=[Depends(combined_auth)],
@@ -3186,6 +3477,597 @@ def create_document_routes(
 
         except Exception as e:
             logger.error(f"Error requesting pipeline cancellation: {str(e)}")
+            logger.error(traceback.format_exc())
+            raise HTTPException(status_code=500, detail=str(e))
+
+    async def view_document_auth(
+        request: Request,
+        token_param: Optional[str] = Query(None, alias="token"),
+    ):
+        """
+        Custom authentication for view_document endpoint.
+        Accepts JWT token from query parameter or falls back to header-based auth.
+        """
+        from starlette.status import HTTP_403_FORBIDDEN
+        
+        # Check query parameter token first
+        if token_param:
+            try:
+                token_info = auth_handler.validate_token(token_param)
+                # Accept guest token if no auth is configured
+                if not auth_configured and token_info.get("role") == "guest":
+                    return
+                # Accept non-guest token if auth is configured
+                if auth_configured and token_info.get("role") != "guest":
+                    return
+                # Token validation failed
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid token. Please login again.",
+                )
+            except HTTPException:
+                raise
+            except Exception:
+                # If token validation fails, fall through to header-based auth
+                pass
+        
+        # Fall back to header-based authentication (replicate combined_auth logic)
+        # 1. Check if path is in whitelist
+        path = request.url.path
+        from lightrag.api.utils_api import whitelist_patterns
+        for pattern, is_prefix in whitelist_patterns:
+            if (is_prefix and path.startswith(pattern)) or (
+                not is_prefix and path == pattern
+            ):
+                return  # Whitelist path, allow access
+        
+        # 2. Check Authorization header for token
+        auth_header = request.headers.get("Authorization")
+        token = None
+        if auth_header and auth_header.startswith("Bearer "):
+            token = auth_header.replace("Bearer ", "")
+        
+        if token:
+            try:
+                token_info = auth_handler.validate_token(token)
+                # Accept guest token if no auth is configured
+                if not auth_configured and token_info.get("role") == "guest":
+                    return
+                # Accept non-guest token if auth is configured
+                if auth_configured and token_info.get("role") != "guest":
+                    return
+                # Token validation failed
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid token. Please login again.",
+                )
+            except HTTPException as e:
+                if e.status_code == status.HTTP_401_UNAUTHORIZED:
+                    raise
+        
+        # 3. Check API key header
+        api_key_header_value = request.headers.get("X-API-Key")
+        api_key_configured = bool(api_key_for_auth)
+        if (
+            api_key_configured
+            and api_key_header_value
+            and api_key_header_value == api_key_for_auth
+        ):
+            return  # API key validation successful
+        
+        # 4. Accept all request if no API protection needed
+        if not auth_configured and not api_key_configured:
+            return
+        
+        # Authentication failed
+        if auth_configured and not token:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="No credentials provided. Please login.",
+            )
+        
+        if api_key_header_value:
+            raise HTTPException(
+                status_code=HTTP_403_FORBIDDEN,
+                detail="Invalid API Key",
+            )
+        
+        if api_key_configured and not api_key_header_value:
+            raise HTTPException(
+                status_code=HTTP_403_FORBIDDEN,
+                detail="API Key required",
+            )
+        
+        raise HTTPException(
+            status_code=HTTP_403_FORBIDDEN,
+            detail="API Key required or login authentication required.",
+        )
+    
+    @router.get(
+        "/{doc_id}/view",
+        dependencies=[Depends(view_document_auth)],
+    )
+    async def view_document(
+        doc_id: str,
+        page: Optional[int] = None,
+        request: Request = None,
+        token: Optional[str] = Query(None, alias="token"),
+    ):
+        """
+        View or download a document by document ID.
+        
+        Supports both local file storage and MinIO backend.
+        For PDFs, the optional page parameter can be used to view a specific page.
+        
+        Args:
+            doc_id: Document ID
+            page: Optional page number for PDF documents
+            
+        Returns:
+            File content or redirect to presigned URL (for MinIO)
+        """
+        # Use print as well as logger to ensure we see it
+        print(f"[view_document] ===== ENTRY POINT ===== doc_id={doc_id}, page={page}")
+        import sys
+        sys.stdout.flush()
+        logger.debug(f"[view_document] ===== ENTRY POINT ===== doc_id={doc_id}, page={page}")
+        try:
+            logger.debug(f"[view_document] Step 1: Looking up document {doc_id} in doc_status")
+            # Try to get document data from doc_status first (this is where full_doc_id points to)
+            doc_status_data = await rag.doc_status.get_by_id(doc_id)
+            logger.debug(f"[view_document] Step 2: get_by_id returned - type={type(doc_status_data)}, is_none={doc_status_data is None}")
+            if doc_status_data:
+                logger.debug(f"[view_document] Step 2a: doc_status_data keys/attrs: {dir(doc_status_data) if hasattr(doc_status_data, '__dict__') else (list(doc_status_data.keys()) if isinstance(doc_status_data, dict) else 'N/A')}")
+            
+            # Handle both dict and DocProcessingStatus object formats
+            if doc_status_data:
+                logger.debug(f"[view_document] Step 3: Document found in doc_status, extracting file_path")
+                # Check if it's a DocProcessingStatus object or dict
+                if hasattr(doc_status_data, 'file_path'):
+                    # It's a DocProcessingStatus object
+                    file_path_str = doc_status_data.file_path
+                    logger.debug(f"[view_document] Step 3a: Extracted file_path from object: {file_path_str}")
+                elif isinstance(doc_status_data, dict):
+                    # It's a dict
+                    file_path_str = doc_status_data.get("file_path", "")
+                    logger.debug(f"[view_document] Step 3b: Extracted file_path from dict: {file_path_str}, all keys: {list(doc_status_data.keys())}")
+                else:
+                    # Unknown format, try to get attribute or key
+                    file_path_str = getattr(doc_status_data, "file_path", None) or doc_status_data.get("file_path", "") if hasattr(doc_status_data, "get") else ""
+                    logger.debug(f"[view_document] Step 3c: Extracted file_path from unknown format: {file_path_str}")
+            else:
+                # Fallback to full_docs if not found in doc_status
+                logger.debug(f"[view_document] Step 4: Document {doc_id} not found in doc_status, trying full_docs")
+                doc_data = await rag.full_docs.get_by_id(doc_id)
+                logger.debug(f"[view_document] Step 4a: full_docs.get_by_id returned - type={type(doc_data)}, is_none={doc_data is None}")
+                if not doc_data:
+                    logger.debug(f"[view_document] Step 4b: Document {doc_id} not found in doc_status or full_docs - RAISING 404")
+                    raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+                # Handle both dict and object formats for full_docs
+                if hasattr(doc_data, 'file_path'):
+                    file_path_str = doc_data.file_path
+                elif isinstance(doc_data, dict):
+                    file_path_str = doc_data.get("file_path", "")
+                else:
+                    file_path_str = getattr(doc_data, "file_path", None) or doc_data.get("file_path", "") if hasattr(doc_data, "get") else ""
+            
+            logger.debug(f"[view_document] Step 5: file_path_str={file_path_str}")
+            if not file_path_str or file_path_str == "unknown_source":
+                logger.debug(f"[view_document] Step 5a: File path not found or invalid for document {doc_id}: '{file_path_str}' - RAISING 404")
+                raise HTTPException(
+                    status_code=404, detail=f"File path not found for document {doc_id}"
+                )
+            
+            logger.debug(f"[view_document] Step 6: Found document {doc_id} with file_path: {file_path_str}")
+            
+            # Check if MinIO is configured (required for document viewing)
+            if not (MINIO_ENDPOINT and MINIO_ACCESS_KEY and MINIO_SECRET_KEY and MINIO_BUCKET):
+                raise HTTPException(
+                    status_code=503,
+                    detail="MinIO is not configured. Document viewing requires MinIO storage. "
+                    "Please configure MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY, and MINIO_BUCKET in .env"
+                )
+            
+            # Generate presigned URL from MinIO
+            # MinIO server is configured with MINIO_PUBLIC_ENDPOINT, so it will
+            # automatically generate presigned URLs with the correct hostname (localhost:9000)
+            # We use the internal endpoint (minio:9000) for the client connection
+            object_name = f"{doc_id}/{Path(file_path_str).name}"
+            
+            try:
+                from minio import Minio
+                from minio.error import S3Error
+                from datetime import timedelta
+                
+                # Use minio-proxy hostname for connection (works from inside container)
+                # Generate presigned URL with d121-toastmasters:9000 - the proxy will accept requests
+                # with localhost:9000 and forward them with d121-toastmasters:9000 Host header
+                # This preserves the signature while allowing browser access
+                proxy_endpoint = "d121-toastmasters:9000"
+                public_endpoint = MINIO_PUBLIC_ENDPOINT if MINIO_PUBLIC_ENDPOINT else "localhost:9000"
+                
+                # Parse public endpoint if it includes protocol
+                if "://" in public_endpoint:
+                    from urllib.parse import urlparse
+                    parsed = urlparse(public_endpoint)
+                    public_endpoint = parsed.netloc or parsed.path
+                
+                # Create client with minio-proxy endpoint (accessible from container)
+                minio_client = Minio(
+                    proxy_endpoint,
+                    access_key=MINIO_ACCESS_KEY,
+                    secret_key=MINIO_SECRET_KEY,
+                    secure=MINIO_SECURE,
+                )
+                
+                # Generate presigned URL with minio-proxy:9000 (signature will be for this hostname)
+                # Add response-content-disposition=inline to allow browser preview instead of download
+                from urllib.parse import urlencode
+                response_headers = {
+                    "response-content-disposition": "inline"
+                }
+                presigned_url = minio_client.get_presigned_url(
+                    "GET",
+                    MINIO_BUCKET,
+                    object_name,
+                    expires=timedelta(seconds=MINIO_PRESIGNED_URL_EXPIRY),
+                    response_headers=response_headers,
+                )
+                
+                # Replace minio-proxy:9000 with public endpoint (localhost:9000) in the URL
+                # The proxy is configured to accept localhost:9000 and forward with minio-proxy:9000 Host header
+                # This allows browsers to access the URL while preserving signature validity
+                if proxy_endpoint in presigned_url:
+                    presigned_url = presigned_url.replace(proxy_endpoint, public_endpoint)
+                    logger.info(f"Replaced {proxy_endpoint} with {public_endpoint} in presigned URL for browser access")
+                
+                # Add page parameter if specified (for PDFs)
+                if page is not None:
+                    separator = "&" if "?" in presigned_url else "?"
+                    presigned_url = f"{presigned_url}{separator}page={page}"
+                
+                return RedirectResponse(url=presigned_url)
+                
+            except ImportError:
+                raise HTTPException(
+                    status_code=503,
+                    detail="MinIO client not available. Please install minio package: pip install minio"
+                )
+            except S3Error as e:
+                if e.code == "NoSuchKey":
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Document file not found in MinIO: {object_name}"
+                    )
+                else:
+                    logger.error(f"MinIO error accessing {object_name}: {e}")
+                    raise HTTPException(
+                        status_code=503,
+                        detail=f"Error accessing MinIO storage: {str(e)}"
+                    )
+            except Exception as e:
+                logger.error(f"Error generating presigned URL for {object_name}: {e}")
+                logger.error(traceback.format_exc())
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Error accessing document storage: {str(e)}"
+                )
+                
+        except HTTPException as he:
+            logger.error(f"[view_document] HTTPException caught: status={he.status_code}, detail={he.detail}")
+            raise
+        except Exception as e:
+            logger.error(f"[view_document] Exception caught while viewing document {doc_id}: {type(e).__name__}: {str(e)}")
+            logger.error(f"[view_document] Traceback:\n{traceback.format_exc()}")
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @router.patch(
+        "/{doc_id}/filename",
+        response_model=UpdateDocumentFilenameResponse,
+        dependencies=[Depends(combined_auth)],
+    )
+    async def update_document_filename(
+        doc_id: str,
+        request: UpdateDocumentFilenameRequest,
+    ):
+        # Ensure doc_id from path matches request body
+        if request.doc_id != doc_id:
+            raise HTTPException(
+                status_code=400, detail="Document ID in path must match request body"
+            )
+        """
+        Update the filename/file_path of a document.
+        
+        This endpoint allows updating the display filename for a document
+        without affecting the actual file or document content.
+        
+        Args:
+            doc_id: Document ID
+            request: Request body containing the new file_path
+            
+        Returns:
+            UpdateDocumentFilenameResponse: Updated document information
+            
+        Raises:
+            HTTPException: 404 if document not found, 400 if invalid filename, 500 for other errors
+        """
+        try:
+            # Validate document exists
+            doc_status = await rag.doc_status.get_by_id(doc_id)
+            if not doc_status:
+                raise HTTPException(
+                    status_code=404, detail=f"Document {doc_id} not found"
+                )
+            
+            # Sanitize the new filename
+            new_file_path = request.file_path.strip()
+            if not new_file_path:
+                raise HTTPException(
+                    status_code=400, detail="File path cannot be empty"
+                )
+            
+            # Basic sanitization (don't allow path traversal)
+            if ".." in new_file_path or "/" in new_file_path or "\\" in new_file_path:
+                # Allow forward slashes only if it's a relative path within the input directory
+                # For simplicity, we'll just sanitize it
+                new_file_path = new_file_path.replace("..", "").replace("\\", "/")
+            
+            # Update the document status with new file_path
+            doc_status_dict = {
+                "content_summary": doc_status.get("content_summary", ""),
+                "content_length": doc_status.get("content_length", 0),
+                "file_path": new_file_path,
+                "status": doc_status.get("status", "pending"),
+                "created_at": doc_status.get("created_at", ""),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "track_id": doc_status.get("track_id"),
+                "chunks_count": doc_status.get("chunks_count"),
+                "chunks_list": doc_status.get("chunks_list", []),
+                "error_msg": doc_status.get("error_msg"),
+                "metadata": doc_status.get("metadata", {}),
+            }
+            
+            # Update in storage using upsert (which works for all storage backends)
+            await rag.doc_status.upsert({doc_id: doc_status_dict})
+            
+            logger.info(f"Updated filename for document {doc_id}: {new_file_path}")
+            
+            return UpdateDocumentFilenameResponse(
+                status="success",
+                message=f"Filename updated successfully for document {doc_id}",
+                doc_id=doc_id,
+                file_path=new_file_path,
+            )
+            
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Error updating filename for document {doc_id}: {str(e)}")
+            logger.error(traceback.format_exc())
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @router.post(
+        "/migrate",
+        dependencies=[Depends(combined_auth)],
+        summary="Run migration to upload documents to MinIO and ensure full_doc_id in chunks",
+    )
+    async def run_migration(
+        background_tasks: BackgroundTasks,
+        upload_to_minio: bool = True,
+        ensure_full_doc_id: bool = True,
+    ):
+        """
+        Run migration to:
+        1. Upload existing documents to MinIO for secure sharing
+        2. Ensure full_doc_id is present in all chunks for hyperlink generation
+        
+        This is a background task that may take some time depending on the number of documents.
+        
+        Args:
+            background_tasks: FastAPI BackgroundTasks for async processing
+            upload_to_minio: Whether to upload documents to MinIO (default: True)
+            ensure_full_doc_id: Whether to ensure full_doc_id in chunks (default: True)
+            
+        Returns:
+            Dict with migration status and track_id
+        """
+        try:
+            from lightrag.utils_migration_minio import run_full_migration
+            from lightrag.api.config import (
+                MINIO_ENDPOINT,
+                MINIO_ACCESS_KEY,
+                MINIO_SECRET_KEY,
+                MINIO_BUCKET,
+                MINIO_SECURE,
+            )
+            
+            # Check if MinIO is configured
+            if upload_to_minio and not (MINIO_ENDPOINT and MINIO_ACCESS_KEY and MINIO_SECRET_KEY):
+                raise HTTPException(
+                    status_code=400,
+                    detail="MinIO is not configured. Please set MINIO_ENDPOINT, MINIO_ACCESS_KEY, and MINIO_SECRET_KEY in .env",
+                )
+            
+            # Get input directory from global args
+            input_dir = str(global_args.input_dir)
+            
+            # Run migration in background
+            async def migration_task():
+                try:
+                    results = await run_full_migration(
+                        rag,
+                        input_dir,
+                        MINIO_ENDPOINT or "",
+                        MINIO_ACCESS_KEY or "",
+                        MINIO_SECRET_KEY or "",
+                        MINIO_BUCKET,
+                        MINIO_SECURE,
+                        upload_to_minio,
+                        ensure_full_doc_id,
+                    )
+                    logger.info(f"Migration completed: {results['summary']}")
+                except Exception as e:
+                    logger.error(f"Migration task failed: {e}")
+                    logger.error(traceback.format_exc())
+            
+            track_id = generate_track_id("migration")
+            # Schedule the async task
+            asyncio.create_task(migration_task())
+            
+            return {
+                "status": "migration_started",
+                "message": "Migration process has been initiated in the background",
+                "track_id": track_id,
+                "upload_to_minio": upload_to_minio,
+                "ensure_full_doc_id": ensure_full_doc_id,
+            }
+            
+        except HTTPException:
+            raise
+        except ImportError as e:
+            logger.error(f"Migration module not available: {e}")
+            raise HTTPException(
+                status_code=500,
+                detail="Migration module not available. Please ensure all dependencies are installed.",
+            )
+        except Exception as e:
+            logger.error(f"Error starting migration: {str(e)}")
+            logger.error(traceback.format_exc())
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @router.post(
+        "/{doc_id}/upload_to_minio",
+        dependencies=[Depends(combined_auth)],
+        summary="Upload a file to MinIO for an existing document",
+    )
+    async def upload_file_to_minio_endpoint(
+        doc_id: str,
+        file: UploadFile = File(...),
+    ):
+        """
+        Upload a file to MinIO for an existing document.
+        
+        This endpoint allows uploading a file to MinIO for a document that already
+        exists in the system but doesn't have its file in MinIO yet.
+        
+        Args:
+            doc_id: Document ID
+            file: The file to upload
+            
+        Returns:
+            Dict with upload status and object name
+        """
+        try:
+            # Validate document exists
+            doc_status = await rag.doc_status.get_by_id(doc_id)
+            if not doc_status:
+                raise HTTPException(
+                    status_code=404, detail=f"Document {doc_id} not found"
+                )
+            
+            # Check if MinIO is configured
+            if not (MINIO_ENDPOINT and MINIO_ACCESS_KEY and MINIO_SECRET_KEY and MINIO_BUCKET):
+                raise HTTPException(
+                    status_code=503,
+                    detail="MinIO is not configured. Please set MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY, and MINIO_BUCKET in .env"
+                )
+            
+            try:
+                from minio import Minio
+                from minio.error import S3Error
+                import tempfile
+                import os
+                
+                # Initialize MinIO client
+                minio_client = Minio(
+                    MINIO_ENDPOINT,
+                    access_key=MINIO_ACCESS_KEY,
+                    secret_key=MINIO_SECRET_KEY,
+                    secure=MINIO_SECURE,
+                )
+                
+                # Ensure bucket exists
+                if not minio_client.bucket_exists(MINIO_BUCKET):
+                    minio_client.make_bucket(MINIO_BUCKET)
+                
+                # Use the filename from the document status or uploaded file
+                file_path_str = doc_status.get("file_path", file.filename)
+                if not file_path_str:
+                    file_path_str = file.filename
+                
+                # Object name format: {doc_id}/{filename}
+                object_name = f"{doc_id}/{Path(file_path_str).name}"
+                
+                # Read file content and upload to MinIO
+                file_content = await file.read()
+                file_size = len(file_content)
+                
+                # Upload with retry logic
+                max_retries = 5
+                uploaded = False
+                for attempt in range(max_retries):
+                    try:
+                        import io
+                        file_data = io.BytesIO(file_content)
+                        minio_client.put_object(
+                            MINIO_BUCKET,
+                            object_name,
+                            file_data,
+                            file_size,
+                            content_type=file.content_type or "application/octet-stream",
+                        )
+                        uploaded = True
+                        logger.info(f"Uploaded file to MinIO: {object_name}")
+                        break
+                    except S3Error as e:
+                        if attempt < max_retries - 1:
+                            wait_time = (attempt + 1) * 2
+                            logger.warning(f"Upload attempt {attempt + 1} failed: {e}, retrying in {wait_time}s...")
+                            await asyncio.sleep(wait_time)
+                        else:
+                            logger.error(f"Upload failed after {max_retries} attempts: {e}")
+                            raise HTTPException(
+                                status_code=503,
+                                detail=f"Failed to upload file to MinIO after {max_retries} attempts: {str(e)}"
+                            )
+                
+                if uploaded:
+                    return {
+                        "status": "success",
+                        "message": f"File uploaded successfully to MinIO",
+                        "doc_id": doc_id,
+                        "object_name": object_name,
+                        "file_path": file_path_str,
+                    }
+                else:
+                    raise HTTPException(
+                        status_code=500,
+                        detail="Upload failed for unknown reason"
+                    )
+                    
+            except ImportError:
+                raise HTTPException(
+                    status_code=503,
+                    detail="MinIO client not available. Please install minio package: pip install minio"
+                )
+            except S3Error as e:
+                logger.error(f"MinIO error uploading file: {e}")
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Error uploading file to MinIO: {str(e)}"
+                )
+            except Exception as e:
+                logger.error(f"Error uploading file to MinIO: {e}")
+                logger.error(traceback.format_exc())
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Error uploading file: {str(e)}"
+                )
+                
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Error in upload_file_to_minio_endpoint: {str(e)}")
             logger.error(traceback.format_exc())
             raise HTTPException(status_code=500, detail=str(e))
 
