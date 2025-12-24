@@ -253,7 +253,7 @@ Consider the conversation history if provided to maintain conversational flow an
 
 4. References Section Format:
   - The References section should be under heading: `### References`
-  - Reference list entries should adhere to the format: `* [n] Document Title (p. X)` for single page or `* [n] Document Title (pp. X-Y)` for page ranges. Do not include a caret (`^`) after opening square bracket (`[`).
+  - Reference list entries should adhere to the format: `- [n] Document Title (p. X)` for single page or `- [n] Document Title (pp. X-Y)` for page ranges. Do not include a caret (`^`) after opening square bracket (`[`).
   - Include page numbers when available in the chunk data: use `(p. X)` for a single page or `(pp. X-Y)` for multiple pages or ranges. Page numbers are provided in the Document Chunks JSON data as `page_number` (single page) or `page_numbers` (page range).
   - The Document Title in the citation must retain its original language.
   - Output each citation on an individual line
@@ -310,7 +310,7 @@ Consider the conversation history if provided to maintain conversational flow an
 
 4. References Section Format:
   - The References section should be under heading: `### References`
-  - Reference list entries should adhere to the format: `* [n] Document Title (p. X)` for single page or `* [n] Document Title (pp. X-Y)` for page ranges. Do not include a caret (`^`) after opening square bracket (`[`).
+  - Reference list entries should adhere to the format: `- [n] Document Title (p. X)` for single page or `- [n] Document Title (pp. X-Y)` for page ranges. Do not include a caret (`^`) after opening square bracket (`[`).
   - Include page numbers when available in the chunk data: use `(p. X)` for a single page or `(pp. X-Y)` for multiple pages or ranges. Page numbers are provided in the Document Chunks JSON data as `page_number` (single page) or `page_numbers` (page range).
   - The Document Title in the citation must retain its original language.
   - Output each citation on an individual line

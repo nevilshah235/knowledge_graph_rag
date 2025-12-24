@@ -238,14 +238,15 @@ export const ChatMessage = ({
         const pageInfo = pageNum 
           ? (pageEnd ? ` (pp. ${pageNum}-${pageEnd})` : ` (p. ${pageNum})`)
           : ''
-        const prefix = content.trim().startsWith('-') ? '-' : '*'
+        // Remove asterisk prefix - only use dash for list items
+        const prefix = '-'
         
         // Try to find reference in message.references to get hyperlink
         const references = message.references || []
         const reference = references.find((ref) => ref.reference_id === refId)
         
         // Debug logging (always enabled for troubleshooting)
-        console.log('[ChatMessage] Citation matched - refId:', refId)
+        console.log('[ChatMessage] Citation matched - refId:', refId, 'pageNum:', pageNum)
         console.log('[ChatMessage] Available references:', references.map(r => ({ id: r.reference_id, file: r.file_path, hasLink: !!r.hyperlink })))
         console.log('[ChatMessage] Reference found:', !!reference)
         if (reference) {
@@ -258,7 +259,7 @@ export const ChatMessage = ({
         }
         
         // Use hyperlink from reference if available
-        // The backend should provide hyperlink in the format: /documents/{doc_id}/view#page={page}
+        // The backend provides hyperlink in the format: /documents/{doc_id}/view (without page parameter)
         let hyperlink = reference?.hyperlink
         
         // If no hyperlink but we have a reference, we can't construct it without doc_id
@@ -280,24 +281,34 @@ export const ChatMessage = ({
           }
           // If it's already a full URL, use it as-is
           
-          // Normalize hyperlink: convert old ?page=X format to #page=X (backward compatibility)
-          hyperlink = normalizeHyperlink(hyperlink)
+          // Extract page number from citation and add as query parameter
+          // Use query parameters (?page=X) for server compatibility with presigned URLs
+          if (pageNum && hyperlink.includes('/documents/') && hyperlink.includes('/view')) {
+            try {
+              const urlObj = new URL(hyperlink)
+              // Remove any existing page parameter or hash fragment
+              urlObj.searchParams.set('page', pageNum)
+              urlObj.hash = '' // Remove hash fragments
+              hyperlink = urlObj.toString()
+            } catch (e) {
+              // If URL parsing fails, append page as query parameter manually
+              const separator = hyperlink.includes('?') ? '&' : '?'
+              // Remove hash fragment if present before adding query param
+              const hashIndex = hyperlink.indexOf('#')
+              const baseUrl = hashIndex !== -1 ? hyperlink.substring(0, hashIndex) : hyperlink
+              hyperlink = `${baseUrl}${separator}page=${pageNum}`
+            }
+          }
           
           // Add JWT token to hyperlink for authentication
-          // IMPORTANT: Query parameters must come BEFORE hash fragments in URLs
           const token = localStorage.getItem('LIGHTRAG-API-TOKEN')
           if (token && hyperlink.includes('/documents/') && hyperlink.includes('/view')) {
-            // Check if URL has a hash fragment
-            const hashIndex = hyperlink.indexOf('#')
-            if (hashIndex !== -1) {
-              // Extract base URL and hash fragment
-              const baseUrl = hyperlink.substring(0, hashIndex)
-              const hashFragment = hyperlink.substring(hashIndex)
-              // Add token to base URL (before hash)
-              const separator = baseUrl.includes('?') ? '&' : '?'
-              hyperlink = `${baseUrl}${separator}token=${encodeURIComponent(token)}${hashFragment}`
-            } else {
-              // No hash fragment, add token normally
+            try {
+              const urlObj = new URL(hyperlink)
+              urlObj.searchParams.set('token', token)
+              hyperlink = urlObj.toString()
+            } catch (e) {
+              // If URL parsing fails, append token manually
               const separator = hyperlink.includes('?') ? '&' : '?'
               hyperlink = `${hyperlink}${separator}token=${encodeURIComponent(token)}`
             }

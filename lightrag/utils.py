@@ -3448,11 +3448,9 @@ def generate_reference_list_from_chunks(
         doc_id = file_path_to_doc_id.get(file_path, "")
         hyperlink = None
         if doc_id:
-            # Use first page number if available, otherwise no page parameter
-            # Use hash fragment (#page=X) for browser-compatible PDF navigation
-            if page_nums:
-                hyperlink = f"{base_url}/{doc_id}/view#page={page_nums[0]}"
-            else:
+            # Use query parameter (?page=X) for server compatibility with presigned URLs
+            # Page number will be extracted from citation text by frontend and appended
+            # Base hyperlink without page parameter - frontend will add specific page from citation
                 hyperlink = f"{base_url}/{doc_id}/view"
         
         ref_item = {
