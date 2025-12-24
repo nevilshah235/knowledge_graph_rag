@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LightRAG Widget Test Page</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 40px 20px;
+            line-height: 1.6;
+        }
+        h1 {
+            color: #10b981;
+        }
+        .instructions {
+            background: #f3f4f6;
+            padding: 20px;
+            border-radius: 8px;
+            margin: 20px 0;
+        }
+        .code-block {
+            background: #1f2937;
+            color: #f9fafb;
+            padding: 16px;
+            border-radius: 8px;
+            overflow-x: auto;
+            font-family: 'Courier New', monospace;
+            font-size: 14px;
+            margin: 10px 0;
+        }
+        button {
+            background: #10b981;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
+            margin: 10px 5px;
+        }
+        button:hover {
+            background: #059669;
+        }
+        .status {
+            margin: 20px 0;
+            padding: 12px;
+            border-radius: 6px;
+        }
+        .status.success {
+            background: #d1fae5;
+            color: #065f46;
+        }
+        .status.error {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+    </style>
+</head>
+<body>
+    <h1>🧪 LightRAG Widget Test Page</h1>
+    
+    <div class="instructions">
+        <h2>Quick Test Instructions</h2>
+        <ol>
+            <li>Open the browser console (F12 or Cmd+Option+I)</li>
+            <li>Copy the entire contents of <code>console-widget.js</code></li>
+            <li>Paste it into the console and press Enter</li>
+            <li>Click the button below to initialize the widget</li>
+            <li>Look for the floating chat button in the bottom-right corner</li>
+        </ol>
+    </div>
+
+    <div class="instructions">
+        <h2>Manual Initialization</h2>
+        <p>After pasting the script, you can initialize it manually:</p>
+        <div class="code-block">
+window.LightRAGWidget.init({
+  apiUrl: 'http://localhost:9621',
+  apiKey: ''  // Add your API key if required
+});
+        </div>
+        <button onclick="initWidget()">Initialize Widget</button>
+        <button onclick="openWidget()">Open Chat</button>
+        <button onclick="checkWidget()">Check Status</button>
+    </div>
+
+    <div id="status"></div>
+
+    <div class="instructions">
+        <h2>Configuration</h2>
+        <p>Update the API URL and other settings:</p>
+        <div class="code-block">
+// Update configuration
+window.LightRAGWidget.updateConfig({
+  apiUrl: 'http://localhost:9621',
+  apiKey: 'your-api-key',
+  title: 'My Test Chatbot',
+  primaryColor: '#3b82f6'
+});
+        </div>
+    </div>
+
+    <div class="instructions">
+        <h2>Automated Testing</h2>
+        <p>Run automated validation tests:</p>
+        <div class="code-block">
+// After pasting console-widget.js, paste test-validation.js
+// Or click the button below
+        </div>
+        <button onclick="runTests()">Run Validation Tests</button>
+    </div>
+
+    <div class="instructions">
+        <h2>Manual Testing Checklist</h2>
+        <ul>
+            <li>✅ Widget script loads without errors</li>
+            <li>✅ Floating button appears</li>
+            <li>✅ Dialog opens when button is clicked</li>
+            <li>✅ Can type and send messages</li>
+            <li>✅ Streaming responses work</li>
+            <li>✅ Message history persists</li>
+            <li>✅ References are displayed</li>
+            <li>✅ Markdown rendering works</li>
+            <li>✅ Error handling works</li>
+            <li>✅ Dark mode support</li>
+        </ul>
+    </div>
+
+    <script>
+        function showStatus(message, type) {
+            const statusDiv = document.getElementById('status');
+            statusDiv.className = 'status ' + type;
+            statusDiv.textContent = message;
+            setTimeout(() => {
+                statusDiv.textContent = '';
+                statusDiv.className = '';
+            }, 5000);
+        }
+
+        function initWidget() {
+            if (typeof window.LightRAGWidget === 'undefined') {
+                showStatus('Widget not loaded. Please paste console-widget.js into the console first.', 'error');
+                return;
+            }
+
+            const apiUrl = prompt('Enter API URL:', 'http://localhost:9621') || 'http://localhost:9621';
+            const apiKey = prompt('Enter API Key (optional, press Cancel to skip):', '') || '';
+
+            window.LightRAGWidget.init({
+                apiUrl: apiUrl,
+                apiKey: apiKey
+            });
+
+            showStatus('Widget initialized successfully!', 'success');
+        }
+
+        function openWidget() {
+            if (typeof window.LightRAGWidget === 'undefined') {
+                showStatus('Widget not loaded. Please initialize first.', 'error');
+                return;
+            }
+            window.LightRAGWidget.open();
+            showStatus('Chat opened', 'success');
+        }
+
+        function checkWidget() {
+            if (typeof window.LightRAGWidget === 'undefined') {
+                showStatus('Widget not loaded', 'error');
+                return;
+            }
+
+            const config = window.LightRAGWidget.getConfig();
+            const status = `Widget Status:
+Version: ${window.LightRAGWidget.version}
+API URL: ${config.apiUrl}
+Configured: ${config.apiUrl ? 'Yes' : 'No'}`;
+
+            alert(status);
+            console.log('Widget Config:', config);
+        }
+
+        function runTests() {
+            if (typeof window.LightRAGWidget === 'undefined') {
+                showStatus('Widget not loaded. Please paste console-widget.js first.', 'error');
+                return;
+            }
+
+            // Load and run test validation script
+            const script = document.createElement('script');
+            script.src = 'test-validation.js';
+            script.onerror = () => {
+                showStatus('Test script not found. Please ensure test-validation.js is in the same directory.', 'error');
+            };
+            document.body.appendChild(script);
+        }
+
+        // Auto-check if widget is loaded
+        window.addEventListener('load', () => {
+            setTimeout(() => {
+                if (typeof window.LightRAGWidget !== 'undefined') {
+                    showStatus('Widget is loaded and ready!', 'success');
+                }
+            }, 1000);
+        });
+    </script>
+</body>
+</html>
+
