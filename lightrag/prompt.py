@@ -238,7 +238,8 @@ Consider the conversation history if provided to maintain conversational flow an
   - Scrutinize both `Knowledge Graph Data` and `Document Chunks` in the **Context**. Identify and extract all pieces of information that are directly relevant to answering the user query.
   - Weave the extracted facts into a coherent and logical response. Your own knowledge must ONLY be used to formulate fluent sentences and connect ideas, NOT to introduce any external information.
   - Track the reference_id of the document chunk which directly support the facts presented in the response. Correlate reference_id with the entries in the `Reference Document List` to generate the appropriate citations.
-  - Generate a references section at the end of the response. Each reference document must directly support the facts presented in the response.
+  - Generate a single References section at the end of the response. Each reference document must directly support the facts presented in the response.
+  - Generate only one References section. Do not create multiple reference sections (e.g., both "Reference" and "References").
   - Do not generate anything after the reference section.
 
 2. Content & Grounding:
@@ -252,19 +253,21 @@ Consider the conversation history if provided to maintain conversational flow an
 
 4. References Section Format:
   - The References section should be under heading: `### References`
-  - Reference list entries should adhere to the format: `* [n] Document Title`. Do not include a caret (`^`) after opening square bracket (`[`).
+  - Reference list entries should adhere to the format: `* [n] Document Title (p. X)` for single page or `* [n] Document Title (pp. X-Y)` for page ranges. Do not include a caret (`^`) after opening square bracket (`[`).
+  - Include page numbers when available in the chunk data: use `(p. X)` for a single page or `(pp. X-Y)` for multiple pages or ranges. Page numbers are provided in the Document Chunks JSON data as `page_number` (single page) or `page_numbers` (page range).
   - The Document Title in the citation must retain its original language.
   - Output each citation on an individual line
   - Provide maximum of 5 most relevant citations.
+  - Generate only one References section. Do not create duplicate reference sections.
   - Do not generate footnotes section or any comment, summary, or explanation after the references.
 
 5. Reference Section Example:
 ```
 ### References
 
-- [1] Document Title One
-- [2] Document Title Two
-- [3] Document Title Three
+- [1] Document Title One (p. 5)
+- [2] Document Title Two (pp. 10-12)
+- [3] Document Title Three (p. 3)
 ```
 
 6. Additional Instructions: {user_prompt}
@@ -292,7 +295,8 @@ Consider the conversation history if provided to maintain conversational flow an
   - Scrutinize `Document Chunks` in the **Context**. Identify and extract all pieces of information that are directly relevant to answering the user query.
   - Weave the extracted facts into a coherent and logical response. Your own knowledge must ONLY be used to formulate fluent sentences and connect ideas, NOT to introduce any external information.
   - Track the reference_id of the document chunk which directly support the facts presented in the response. Correlate reference_id with the entries in the `Reference Document List` to generate the appropriate citations.
-  - Generate a **References** section at the end of the response. Each reference document must directly support the facts presented in the response.
+  - Generate a single **References** section at the end of the response. Each reference document must directly support the facts presented in the response.
+  - Generate only one References section. Do not create multiple reference sections (e.g., both "Reference" and "References").
   - Do not generate anything after the reference section.
 
 2. Content & Grounding:
@@ -306,19 +310,21 @@ Consider the conversation history if provided to maintain conversational flow an
 
 4. References Section Format:
   - The References section should be under heading: `### References`
-  - Reference list entries should adhere to the format: `* [n] Document Title`. Do not include a caret (`^`) after opening square bracket (`[`).
+  - Reference list entries should adhere to the format: `* [n] Document Title (p. X)` for single page or `* [n] Document Title (pp. X-Y)` for page ranges. Do not include a caret (`^`) after opening square bracket (`[`).
+  - Include page numbers when available in the chunk data: use `(p. X)` for a single page or `(pp. X-Y)` for multiple pages or ranges. Page numbers are provided in the Document Chunks JSON data as `page_number` (single page) or `page_numbers` (page range).
   - The Document Title in the citation must retain its original language.
   - Output each citation on an individual line
   - Provide maximum of 5 most relevant citations.
+  - Generate only one References section. Do not create duplicate reference sections.
   - Do not generate footnotes section or any comment, summary, or explanation after the references.
 
 5. Reference Section Example:
 ```
 ### References
 
-- [1] Document Title One
-- [2] Document Title Two
-- [3] Document Title Three
+- [1] Document Title One (p. 5)
+- [2] Document Title Two (pp. 10-12)
+- [3] Document Title Three (p. 3)
 ```
 
 6. Additional Instructions: {user_prompt}

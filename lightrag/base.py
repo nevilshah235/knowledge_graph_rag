@@ -71,11 +71,13 @@ class OllamaServerInfos:
         return f"{self._lightrag_name}:{self._lightrag_tag}"
 
 
-class TextChunkSchema(TypedDict):
+class TextChunkSchema(TypedDict, total=False):
     tokens: int
     content: str
     full_doc_id: str
     chunk_order_index: int
+    page_number: int  # Single page number for chunks on one page
+    page_numbers: list[int]  # List of page numbers for chunks spanning multiple pages
 
 
 T = TypeVar("T")

@@ -1107,6 +1107,22 @@ class PostgreSQLDB:
                     logger.error(
                         f"PostgreSQL, Failed to create table {k} in database, Please verify the connection with PostgreSQL database, Got: {e}"
                     )
+
+        # Ensure page number columns exist on chunk tables (safe to run multiple times)
+        try:
+            alter_statements = [
+                "ALTER TABLE LIGHTRAG_DOC_CHUNKS ADD COLUMN IF NOT EXISTS page_number INTEGER NULL",
+                "ALTER TABLE LIGHTRAG_DOC_CHUNKS ADD COLUMN IF NOT EXISTS page_numbers INTEGER[] NULL",
+                "ALTER TABLE LIGHTRAG_VDB_CHUNKS ADD COLUMN IF NOT EXISTS page_number INTEGER NULL",
+                "ALTER TABLE LIGHTRAG_VDB_CHUNKS ADD COLUMN IF NOT EXISTS page_numbers INTEGER[] NULL",
+            ]
+            for stmt in alter_statements:
+                try:
+                    await self.execute(stmt)
+                except Exception as e:
+                    logger.warning(f"PostgreSQL, failed to run migration statement '{stmt}': {e}")
+        except Exception as e:
+            logger.error(f"PostgreSQL, failed to ensure page number columns: {e}")
                     raise e
 
         # Batch check all indexes at once (optimization: single query instead of N queries)
@@ -1725,6 +1741,18 @@ class PGKVStorage(BaseKVStorage):
         params = {"workspace": self.workspace, "id": id}
         response = await self.db.query(sql, list(params.values()))
 
+        if response and is_namespace(self.namespace, NameSpace.KV_STORE_FULL_DOCS):
+            # Parse meta JSONB to extract page_boundaries
+            meta = response.get("meta", {})
+            if isinstance(meta, str):
+                try:
+                    meta = json.loads(meta)
+                except json.JSONDecodeError:
+                    meta = {}
+            if meta and "page_boundaries" in meta:
+                response["page_boundaries"] = meta["page_boundaries"]
+                logger.debug(f"[PGKVStorage] Retrieved page_boundaries ({len(meta['page_boundaries'])} items) from full_doc {id[:20]}...")
+
         if response and is_namespace(self.namespace, NameSpace.KV_STORE_TEXT_CHUNKS):
             # Parse llm_cache_list JSON string back to list
             llm_cache_list = response.get("llm_cache_list", [])
@@ -2001,6 +2029,11 @@ class PGKVStorage(BaseKVStorage):
             current_time = datetime.datetime.now(timezone.utc).replace(tzinfo=None)
             for k, v in data.items():
                 upsert_sql = SQL_TEMPLATES["upsert_text_chunk"]
+                page_number = v.get("page_number")
+                page_numbers = v.get("page_numbers")
+                # Debug: Log page number storage
+                if page_number is not None or page_numbers is not None:
+                    logger.debug(f"[PGKVStorage] Storing chunk {k[:20]}... with page_number={page_number}, page_numbers={page_numbers}")
                 _data = {
                     "workspace": self.workspace,
                     "id": k,
@@ -2009,6 +2042,8 @@ class PGKVStorage(BaseKVStorage):
                     "full_doc_id": v["full_doc_id"],
                     "content": v["content"],
                     "file_path": v["file_path"],
+                    "page_number": page_number,
+                    "page_numbers": json.dumps(page_numbers) if page_numbers else None,
                     "llm_cache_list": json.dumps(v.get("llm_cache_list", [])),
                     "create_time": current_time,
                     "update_time": current_time,
@@ -2017,11 +2052,18 @@ class PGKVStorage(BaseKVStorage):
         elif is_namespace(self.namespace, NameSpace.KV_STORE_FULL_DOCS):
             for k, v in data.items():
                 upsert_sql = SQL_TEMPLATES["upsert_doc_full"]
+                # Store page_boundaries in meta JSONB column
+                page_boundaries = v.get("page_boundaries")
+                meta_data = {}
+                if page_boundaries is not None:
+                    meta_data["page_boundaries"] = page_boundaries
+                    logger.debug(f"[PGKVStorage] Storing page_boundaries ({len(page_boundaries)} items) in full_doc {k[:20]}...")
                 _data = {
                     "id": k,
                     "content": v["content"],
                     "doc_name": v.get("file_path", ""),  # Map file_path to doc_name
                     "workspace": self.workspace,
+                    "meta": json.dumps(meta_data) if meta_data else None,
                 }
                 await self.db.execute(upsert_sql, _data)
         elif is_namespace(self.namespace, NameSpace.KV_STORE_LLM_RESPONSE_CACHE):
@@ -2225,6 +2267,8 @@ class PGVectorStorage(BaseVectorStorage):
                 "content": item["content"],
                 "content_vector": json.dumps(item["__vector__"].tolist()),
                 "file_path": item["file_path"],
+                "page_number": item.get("page_number"),
+                "page_numbers": item.get("page_numbers"),
                 "create_time": current_time,
                 "update_time": current_time,
             }
@@ -4780,6 +4824,8 @@ TABLES = {
                     tokens INTEGER,
                     content TEXT,
                     file_path TEXT NULL,
+                    page_number INTEGER NULL,
+                    page_numbers INTEGER[] NULL,
                     llm_cache_list JSONB NULL DEFAULT '[]'::jsonb,
                     create_time TIMESTAMP(0) DEFAULT CURRENT_TIMESTAMP,
                     update_time TIMESTAMP(0) DEFAULT CURRENT_TIMESTAMP,
@@ -4796,6 +4842,8 @@ TABLES = {
                     content TEXT,
                     content_vector VECTOR({os.environ.get("EMBEDDING_DIM", 1024)}),
                     file_path TEXT NULL,
+                    page_number INTEGER NULL,
+                    page_numbers INTEGER[] NULL,
                     create_time TIMESTAMP(0) DEFAULT CURRENT_TIMESTAMP,
                     update_time TIMESTAMP(0) DEFAULT CURRENT_TIMESTAMP,
 	                CONSTRAINT LIGHTRAG_VDB_CHUNKS_PK PRIMARY KEY (workspace, id)
@@ -4917,6 +4965,7 @@ SQL_TEMPLATES = {
                             """,
     "get_by_id_text_chunks": """SELECT id, tokens, COALESCE(content, '') as content,
                                 chunk_order_index, full_doc_id, file_path,
+                                page_number, page_numbers,
                                 COALESCE(llm_cache_list, '[]'::jsonb) as llm_cache_list,
                                 EXTRACT(EPOCH FROM create_time)::BIGINT as create_time,
                                 EXTRACT(EPOCH FROM update_time)::BIGINT as update_time
@@ -4933,6 +4982,7 @@ SQL_TEMPLATES = {
                             """,
     "get_by_ids_text_chunks": """SELECT id, tokens, COALESCE(content, '') as content,
                                   chunk_order_index, full_doc_id, file_path,
+                                  page_number, page_numbers,
                                   COALESCE(llm_cache_list, '[]'::jsonb) as llm_cache_list,
                                   EXTRACT(EPOCH FROM create_time)::BIGINT as create_time,
                                   EXTRACT(EPOCH FROM update_time)::BIGINT as update_time
@@ -4984,11 +5034,12 @@ SQL_TEMPLATES = {
                                  FROM LIGHTRAG_RELATION_CHUNKS WHERE workspace=$1 AND id = ANY($2)
                                 """,
     "filter_keys": "SELECT id FROM {table_name} WHERE workspace=$1 AND id IN ({ids})",
-    "upsert_doc_full": """INSERT INTO LIGHTRAG_DOC_FULL (id, content, doc_name, workspace)
-                        VALUES ($1, $2, $3, $4)
+    "upsert_doc_full": """INSERT INTO LIGHTRAG_DOC_FULL (id, content, doc_name, workspace, meta)
+                        VALUES ($1, $2, $3, $4, $5)
                         ON CONFLICT (workspace,id) DO UPDATE
                            SET content = $2,
                                doc_name = $3,
+                               meta = $5,
                                update_time = CURRENT_TIMESTAMP
                        """,
     "upsert_llm_response_cache": """INSERT INTO LIGHTRAG_LLM_CACHE(workspace,id,original_prompt,return_value,chunk_id,cache_type,queryparam)
@@ -5002,15 +5053,17 @@ SQL_TEMPLATES = {
                                       update_time = CURRENT_TIMESTAMP
                                      """,
     "upsert_text_chunk": """INSERT INTO LIGHTRAG_DOC_CHUNKS (workspace, id, tokens,
-                      chunk_order_index, full_doc_id, content, file_path, llm_cache_list,
+                      chunk_order_index, full_doc_id, content, file_path, page_number, page_numbers, llm_cache_list,
                       create_time, update_time)
-                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                       ON CONFLICT (workspace,id) DO UPDATE
                       SET tokens=EXCLUDED.tokens,
                       chunk_order_index=EXCLUDED.chunk_order_index,
                       full_doc_id=EXCLUDED.full_doc_id,
                       content = EXCLUDED.content,
                       file_path=EXCLUDED.file_path,
+                      page_number=EXCLUDED.page_number,
+                      page_numbers=EXCLUDED.page_numbers,
                       llm_cache_list=EXCLUDED.llm_cache_list,
                       update_time = EXCLUDED.update_time
                      """,
@@ -5048,9 +5101,9 @@ SQL_TEMPLATES = {
                      """,
     # SQL for VectorStorage
     "upsert_chunk": """INSERT INTO LIGHTRAG_VDB_CHUNKS (workspace, id, tokens,
-                      chunk_order_index, full_doc_id, content, content_vector, file_path,
+                      chunk_order_index, full_doc_id, content, content_vector, file_path, page_number, page_numbers,
                       create_time, update_time)
-                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                       ON CONFLICT (workspace,id) DO UPDATE
                       SET tokens=EXCLUDED.tokens,
                       chunk_order_index=EXCLUDED.chunk_order_index,
@@ -5058,6 +5111,8 @@ SQL_TEMPLATES = {
                       content = EXCLUDED.content,
                       content_vector=EXCLUDED.content_vector,
                       file_path=EXCLUDED.file_path,
+                      page_number=EXCLUDED.page_number,
+                      page_numbers=EXCLUDED.page_numbers,
                       update_time = EXCLUDED.update_time
                      """,
     "upsert_entity": """INSERT INTO LIGHTRAG_VDB_ENTITY (workspace, id, entity_name, content,
@@ -5106,6 +5161,9 @@ SQL_TEMPLATES = {
               SELECT c.id,
                      c.content,
                      c.file_path,
+                     c.full_doc_id,
+                     c.page_number,
+                     c.page_numbers,
                      EXTRACT(EPOCH FROM c.create_time)::BIGINT AS created_at
               FROM LIGHTRAG_VDB_CHUNKS c
               WHERE c.workspace = $1
