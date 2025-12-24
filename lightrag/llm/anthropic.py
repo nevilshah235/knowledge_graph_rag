@@ -233,8 +233,8 @@ async def claude_3_haiku_complete(
 
 # Embedding function (placeholder, as Anthropic does not provide embeddings)
 @retry(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=4, max=60),
+    stop=stop_after_attempt(5),
+    wait=wait_exponential(multiplier=1, min=8, max=120),
     retry=retry_if_exception_type(
         (RateLimitError, APIConnectionError, APITimeoutError)
     ),
