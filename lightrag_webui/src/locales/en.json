@@ -147,13 +147,17 @@
       "errors": {
         "loadFailed": "Failed to load documents\n{{error}}",
         "scanFailed": "Failed to scan documents\n{{error}}",
-        "scanProgressFailed": "Failed to get scan progress\n{{error}}"
+        "scanProgressFailed": "Failed to get scan progress\n{{error}}",
+        "filenameEmpty": "Filename cannot be empty",
+        "filenameUpdateFailed": "Failed to update filename\n{{error}}"
       },
       "fileNameLabel": "File Name",
       "showButton": "Show",
       "hideButton": "Hide",
       "showFileNameTooltip": "Show file name",
-      "hideFileNameTooltip": "Hide file name"
+      "hideFileNameTooltip": "Hide file name",
+      "editFileName": "Edit filename",
+      "filenameUpdated": "Filename updated successfully"
     },
     "pipelineStatus": {
       "title": "Pipeline Status",

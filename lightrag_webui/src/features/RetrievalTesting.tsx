@@ -228,7 +228,8 @@ export default function RetrievalTesting() {
         thinkingTime: null,        // Explicitly initialize to null
         thinkingContent: undefined, // Explicitly initialize to undefined
         displayContent: undefined,  // Explicitly initialize to undefined
-        isThinking: false          // Explicitly initialize to false
+        isThinking: false,          // Explicitly initialize to false
+        references: undefined       // Will be populated from streaming response
       }
 
       const prevMessages = [...messages]
@@ -371,9 +372,22 @@ export default function RetrievalTesting() {
         // Run query
         if (state.querySettings.stream) {
           let errorMessage = ''
-          await queryTextStream(queryParams, updateAssistantMessage, (error) => {
-            errorMessage += error
-          })
+          await queryTextStream(
+            queryParams,
+            updateAssistantMessage,
+            (error) => {
+              errorMessage += error
+            },
+            (references) => {
+              // Store references in the assistant message
+              assistantMessage.references = references
+              setMessages([...prevMessages, userMessage, assistantMessage])
+            },
+            (suggestedQueries) => {
+              // Handle suggested queries if needed
+              // Could be displayed as suggestions to the user
+            }
+          )
           if (errorMessage) {
             if (assistantMessage.content) {
               errorMessage = assistantMessage.content + '\n' + errorMessage
@@ -383,6 +397,11 @@ export default function RetrievalTesting() {
         } else {
           const response = await queryText(queryParams)
           updateAssistantMessage(response.response)
+          // Store references from non-streaming response
+          if (response.references) {
+            assistantMessage.references = response.references
+            setMessages([...prevMessages, userMessage, assistantMessage])
+          }
         }
       } catch (err) {
         // Handle error

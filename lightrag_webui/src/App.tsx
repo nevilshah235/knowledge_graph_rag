@@ -15,6 +15,7 @@ import GraphViewer from '@/features/GraphViewer'
 import DocumentManager from '@/features/DocumentManager'
 import RetrievalTesting from '@/features/RetrievalTesting'
 import ApiSite from '@/features/ApiSite'
+import ChatBotButton from '@/components/chatbot/ChatBotButton'
 
 import { Tabs, TabsContent } from '@/components/ui/Tabs'
 
@@ -219,6 +220,7 @@ function App() {
               </div>
             </Tabs>
             {enableHealthCheck && <StatusIndicator />}
+            <ChatBotButton />
             <ApiKeyAlert open={apiKeyAlertOpen} onOpenChange={handleApiKeyAlertOpenChange} />
           </main>
         )}

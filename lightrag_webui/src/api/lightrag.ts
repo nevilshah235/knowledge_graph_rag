@@ -139,8 +139,18 @@ export type QueryRequest = {
   enable_rerank?: boolean
 }
 
+export type ReferenceItem = {
+  reference_id: string
+  file_path: string
+  content?: string[]
+  page_numbers?: number[]
+  hyperlink?: string
+}
+
 export type QueryResponse = {
   response: string
+  references?: ReferenceItem[]
+  suggested_queries?: string[]
 }
 
 export type EntityUpdateResponse = {
@@ -393,7 +403,9 @@ export const queryText = async (request: QueryRequest): Promise<QueryResponse> =
 export const queryTextStream = async (
   request: QueryRequest,
   onChunk: (chunk: string) => void,
-  onError?: (error: string) => void
+  onError?: (error: string) => void,
+  onReferences?: (references: ReferenceItem[]) => void,
+  onSuggestedQueries?: (queries: string[]) => void
 ) => {
   const apiKey = useSettingsStore.getState().apiKey;
   const token = localStorage.getItem('LIGHTRAG-API-TOKEN');
@@ -448,34 +460,101 @@ export const queryTextStream = async (
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let chunkCount = 0;
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break; // Stream finished
-      }
+    // Debug logging (always enabled for troubleshooting)
+    console.log('[queryTextStream] Starting stream read');
 
-      // Decode the chunk and add to buffer
-      buffer += decoder.decode(value, { stream: true }); // stream: true handles multi-byte chars split across chunks
-
-      // Process complete lines (NDJSON)
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || ''; // Keep potentially incomplete line in buffer
-
-      for (const line of lines) {
-        if (line.trim()) {
-          try {
-            const parsed = JSON.parse(line);
-            if (parsed.response) {
-              onChunk(parsed.response);
-            } else if (parsed.error && onError) {
-              onError(parsed.error);
+    try {
+      while (true) {
+        let readResult;
+            try {
+              readResult = await reader.read();
+            } catch (readError) {
+              // Handle read errors (e.g., stream cancelled, network error)
+              console.error('[queryTextStream] Error reading from stream:', readError);
+              if (onError) {
+                onError(`Stream read error: ${readError instanceof Error ? readError.message : String(readError)}`);
+              }
+              break;
             }
-          } catch (error) {
-            console.error('Error parsing stream chunk:', line, error);
-            if (onError) onError(`Error parsing server response: ${line}`);
+
+        const { done, value } = readResult;
+        if (done) {
+          console.log(`[queryTextStream] Stream finished. Total chunks processed: ${chunkCount}`);
+          break; // Stream finished
+        }
+
+        // Decode the chunk and add to buffer
+        try {
+          buffer += decoder.decode(value, { stream: true }); // stream: true handles multi-byte chars split across chunks
+        } catch (decodeError) {
+          console.error('[queryTextStream] Error decoding chunk:', decodeError);
+          // Continue processing even if one chunk fails to decode
+          continue;
+        }
+
+        // Process complete lines (NDJSON) immediately as they arrive
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || ''; // Keep potentially incomplete line in buffer
+
+        // Process each complete line immediately without any delay
+        for (const line of lines) {
+          if (line.trim()) {
+            try {
+              const parsed = JSON.parse(line);
+              
+              // Process response chunks immediately for streaming - no batching
+              if (parsed.response) {
+                chunkCount++;
+                console.log(`[queryTextStream] Chunk ${chunkCount} received:`, parsed.response.substring(0, 50) + (parsed.response.length > 50 ? '...' : ''));
+                // Call onChunk immediately - this should trigger UI update
+                onChunk(parsed.response);
+              }
+              // Process metadata (references, suggestions) - these can be batched
+              if (parsed.references && onReferences) {
+                console.log('[queryTextStream] References received in stream:', parsed.references);
+                console.log('[queryTextStream] References count:', parsed.references.length);
+                if (parsed.references.length > 0) {
+                  const firstRef = parsed.references[0];
+                  console.log('[queryTextStream] First reference details:', {
+                    reference_id: firstRef.reference_id,
+                    file_path: firstRef.file_path,
+                    hyperlink: firstRef.hyperlink,
+                    page_numbers: firstRef.page_numbers
+                  });
+                }
+                onReferences(parsed.references);
+              }
+              if (parsed.suggested_queries && onSuggestedQueries) {
+                console.log('[queryTextStream] Suggested queries received:', parsed.suggested_queries);
+                onSuggestedQueries(parsed.suggested_queries);
+              }
+              if (parsed.error && onError) {
+                console.error('[queryTextStream] Error in stream:', parsed.error);
+                onError(parsed.error);
+              }
+            } catch (parseError) {
+              console.error('[queryTextStream] Error parsing stream chunk:', line, parseError);
+              // Don't call onError for parse errors on individual lines - continue processing
+              console.warn('[queryTextStream] Skipping malformed line:', line.substring(0, 100));
+            }
           }
         }
+      }
+    } catch (streamError) {
+      // Handle any unexpected errors during stream processing
+      console.error('[queryTextStream] Unexpected error during stream processing:', streamError);
+      if (onError) {
+        onError(`Stream processing error: ${streamError instanceof Error ? streamError.message : String(streamError)}`);
+      }
+    } finally {
+      // Always release the reader to prevent resource leaks
+      try {
+        reader.releaseLock();
+      } catch (releaseError) {
+        // Reader might already be released, ignore error
+        console.warn('[queryTextStream] Error releasing reader (may already be released):', releaseError);
       }
     }
 
@@ -485,6 +564,10 @@ export const queryTextStream = async (
         const parsed = JSON.parse(buffer);
         if (parsed.response) {
           onChunk(parsed.response);
+        } else if (parsed.references && onReferences) {
+          onReferences(parsed.references);
+        } else if (parsed.suggested_queries && onSuggestedQueries) {
+          onSuggestedQueries(parsed.suggested_queries);
         } else if (parsed.error && onError) {
           onError(parsed.error);
         }
@@ -813,5 +896,34 @@ export const getDocumentsPaginated = async (request: DocumentsRequest): Promise<
  */
 export const getDocumentStatusCounts = async (): Promise<StatusCountsResponse> => {
   const response = await axiosInstance.get('/documents/status_counts')
+  return response.data
+}
+
+export type UpdateDocumentFilenameRequest = {
+  doc_id: string
+  file_path: string
+}
+
+export type UpdateDocumentFilenameResponse = {
+  status: string
+  message: string
+  doc_id: string
+  file_path: string
+}
+
+/**
+ * Update the filename/file_path of a document
+ * @param docId Document ID to update
+ * @param filePath New file path/filename
+ * @returns Promise with update response
+ */
+export const updateDocumentFilename = async (
+  docId: string,
+  filePath: string
+): Promise<UpdateDocumentFilenameResponse> => {
+  const response = await axiosInstance.patch(
+    `/documents/${encodeURIComponent(docId)}/filename`,
+    { doc_id: docId, file_path: filePath }
+  )
   return response.data
 }
