@@ -1251,6 +1251,7 @@ class LightRAG:
         ids: list[str] | None = None,
         file_paths: str | list[str] | None = None,
         track_id: str | None = None,
+        page_boundaries: list[dict[str, Any]] | list[list[dict[str, Any]]] | None = None,
     ) -> str:
         """
         Pipeline for Processing Documents
@@ -1265,6 +1266,7 @@ class LightRAG:
             ids: list of unique document IDs, if not provided, MD5 hash IDs will be generated
             file_paths: list of file paths corresponding to each document, used for citation
             track_id: tracking ID for monitoring processing status, if not provided, will be generated with "enqueue" prefix
+            page_boundaries: Optional list of page boundaries for PDF documents. Can be a single list or list of lists matching input length.
 
         Returns:
             str: tracking ID for monitoring processing status
@@ -1278,6 +1280,26 @@ class LightRAG:
             ids = [ids]
         if isinstance(file_paths, str):
             file_paths = [file_paths]
+        
+        # Normalize page_boundaries to list of lists
+        if page_boundaries is not None:
+            if isinstance(page_boundaries, list) and len(page_boundaries) > 0:
+                # Check if it's a list of lists or a single list
+                if isinstance(page_boundaries[0], dict):
+                    # Single list, convert to list of lists
+                    page_boundaries = [page_boundaries] * len(input)
+                elif isinstance(page_boundaries[0], list):
+                    # Already list of lists
+                    if len(page_boundaries) != len(input):
+                        raise ValueError(
+                            "Number of page_boundaries must match the number of documents"
+                        )
+                else:
+                    page_boundaries = None
+            else:
+                page_boundaries = None
+        else:
+            page_boundaries = [None] * len(input)
 
         # If file_paths is provided, ensure it matches the number of documents
         if file_paths is not None:
@@ -1303,31 +1325,36 @@ class LightRAG:
 
             # Generate contents dict and remove duplicates in one pass
             unique_contents = {}
-            for id_, doc, path in zip(ids, input, file_paths):
+            for id_, doc, path, pb in zip(ids, input, file_paths, page_boundaries):
                 cleaned_content = sanitize_text_for_encoding(doc)
                 if cleaned_content not in unique_contents:
-                    unique_contents[cleaned_content] = (id_, path)
+                    unique_contents[cleaned_content] = (id_, path, pb)
 
             # Reconstruct contents with unique content
             contents = {
-                id_: {"content": content, "file_path": file_path}
-                for content, (id_, file_path) in unique_contents.items()
+                id_: {
+                    "content": content,
+                    "file_path": file_path,
+                    "page_boundaries": pb_boundaries
+                }
+                for content, (id_, file_path, pb_boundaries) in unique_contents.items()
             }
         else:
             # Clean input text and remove duplicates in one pass
             unique_content_with_paths = {}
-            for doc, path in zip(input, file_paths):
+            for doc, path, pb in zip(input, file_paths, page_boundaries):
                 cleaned_content = sanitize_text_for_encoding(doc)
                 if cleaned_content not in unique_content_with_paths:
-                    unique_content_with_paths[cleaned_content] = path
+                    unique_content_with_paths[cleaned_content] = (path, pb)
 
             # Generate contents dict of MD5 hash IDs and documents with paths
             contents = {
                 compute_mdhash_id(content, prefix="doc-"): {
                     "content": content,
                     "file_path": path,
+                    "page_boundaries": pb_boundaries,
                 }
-                for content, path in unique_content_with_paths.items()
+                for content, (path, pb_boundaries) in unique_content_with_paths.items()
             }
 
         # 2. Generate document initial status (without content)
@@ -1377,11 +1404,12 @@ class LightRAG:
             return
 
         # 4. Store document content in full_docs and status in doc_status
-        #    Store full document content separately
+        #    Store full document content separately, including page_boundaries for PDFs
         full_docs_data = {
             doc_id: {
                 "content": contents[doc_id]["content"],
                 "file_path": contents[doc_id]["file_path"],
+                "page_boundaries": contents[doc_id].get("page_boundaries"),  # Store page_boundaries for PDFs
             }
             for doc_id in new_docs.keys()
         }
@@ -1797,16 +1825,37 @@ class LightRAG:
                                     f"Document content not found in full_docs for doc_id: {doc_id}"
                                 )
                             content = content_data["content"]
+                            page_boundaries = content_data.get("page_boundaries")
+                            # Debug: Log page_boundaries extraction
+                            if page_boundaries:
+                                logger.debug(f"[process_document] Extracted {len(page_boundaries)} page boundaries for {file_path}")
+                            else:
+                                logger.warning(f"[process_document] No page_boundaries found for {file_path} (content_data keys: {list(content_data.keys())})")
 
                             # Call chunking function, supporting both sync and async implementations
-                            chunking_result = self.chunking_func(
-                                self.tokenizer,
-                                content,
-                                split_by_character,
-                                split_by_character_only,
-                                self.chunk_overlap_token_size,
-                                self.chunk_token_size,
-                            )
+                            # Check if chunking_func accepts page_boundaries parameter
+                            import inspect
+                            chunking_sig = inspect.signature(self.chunking_func)
+                            if "page_boundaries" in chunking_sig.parameters:
+                                chunking_result = self.chunking_func(
+                                    self.tokenizer,
+                                    content,
+                                    split_by_character,
+                                    split_by_character_only,
+                                    self.chunk_overlap_token_size,
+                                    self.chunk_token_size,
+                                    page_boundaries=page_boundaries,
+                                )
+                            else:
+                                # Fallback for chunking functions that don't support page_boundaries
+                                chunking_result = self.chunking_func(
+                                    self.tokenizer,
+                                    content,
+                                    split_by_character,
+                                    split_by_character_only,
+                                    self.chunk_overlap_token_size,
+                                    self.chunk_token_size,
+                                )
 
                             # If result is awaitable, await to get actual result
                             if inspect.isawaitable(chunking_result):
@@ -1818,6 +1867,16 @@ class LightRAG:
                                     f"chunking_func must return a list or tuple of dicts, "
                                     f"got {type(chunking_result)}"
                                 )
+
+                            # Debug: Check if chunks have page numbers
+                            chunks_with_pages = sum(1 for dp in chunking_result if "page_number" in dp or "page_numbers" in dp)
+                            if chunks_with_pages > 0:
+                                logger.debug(f"[process_document] {chunks_with_pages}/{len(chunking_result)} chunks have page numbers for {file_path}")
+                            else:
+                                logger.warning(f"[process_document] No chunks have page numbers for {file_path} (page_boundaries was {'None' if not page_boundaries else f'{len(page_boundaries)} items'})")
+                                # Log first chunk structure for debugging
+                                if chunking_result:
+                                    logger.debug(f"[process_document] First chunk keys: {list(chunking_result[0].keys())}")
 
                             # Build chunks dictionary
                             chunks: dict[str, Any] = {
@@ -2624,6 +2683,9 @@ class LightRAG:
                 global_config,
                 hashing_kv=self.llm_response_cache,
                 system_prompt=None,
+                knowledge_graph_inst=self.chunk_entity_relation_graph,
+                entities_vdb=self.entities_vdb,
+                relationships_vdb=self.relationships_vdb,
             )
         elif data_param.mode == "bypass":
             logger.debug("[aquery_data] Using bypass mode")
@@ -2792,6 +2854,21 @@ class LightRAG:
                 else None,
                 "is_streaming": query_result.is_streaming,
             }
+            
+            # Preserve suggestions from query_result if available
+            if "metadata" not in raw_data:
+                raw_data["metadata"] = {}
+            query_metadata = query_result.raw_data.get("metadata", {}) if query_result.raw_data else {}
+            if "suggested_queries" in query_metadata:
+                raw_data["metadata"]["suggested_queries"] = query_metadata["suggested_queries"]
+
+            # Debug logging for references in raw_data
+            data_section = raw_data.get("data", {})
+            references = data_section.get("references", [])
+            logger.info(f"[aquery_llm] Returning raw_data with {len(references)} references")
+            if references:
+                first_ref = references[0]
+                logger.info(f"[aquery_llm] First reference in raw_data: reference_id={first_ref.get('reference_id')}, file_path={first_ref.get('file_path')}, hyperlink={first_ref.get('hyperlink', 'NOT SET')}, page_numbers={first_ref.get('page_numbers')}")
 
             return raw_data
 
