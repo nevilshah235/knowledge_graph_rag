@@ -6,9 +6,6 @@
 
 # 🚀 LightRAG: Simple and Fast Retrieval-Augmented Generation
 
-<div align="center">
-    <a href="https://trendshift.io/repositories/13043" target="_blank"><img src="https://trendshift.io/api/badge/repositories/13043" alt="HKUDS%2FLightRAG | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
-</div>
 
 <div align="center">
   <div style="width: 100%; height: 2px; margin: 20px 0; background: linear-gradient(90deg, transparent, #00d9ff, transparent);"></div>
@@ -17,24 +14,15 @@
 <div align="center">
   <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border-radius: 15px; padding: 25px; text-align: center;">
     <p>
-      <a href='https://github.com/HKUDS/LightRAG'><img src='https://img.shields.io/badge/🔥Project-Page-00d9ff?style=for-the-badge&logo=github&logoColor=white&labelColor=1a1a2e'></a>
       <a href='https://arxiv.org/abs/2410.05779'><img src='https://img.shields.io/badge/📄arXiv-2410.05779-ff6b6b?style=for-the-badge&logo=arxiv&logoColor=white&labelColor=1a1a2e'></a>
-      <a href="https://github.com/HKUDS/LightRAG/stargazers"><img src='https://img.shields.io/github/stars/HKUDS/LightRAG?color=00d9ff&style=for-the-badge&logo=star&logoColor=white&labelColor=1a1a2e' /></a>
+      <a href='https://github.com/HKUDS/LightRAG'><img src='https://img.shields.io/badge/🔗Original-Project-00d9ff?style=for-the-badge&logo=github&logoColor=white&labelColor=1a1a2e'></a>
     </p>
     <p>
-      <img src="https://img.shields.io/badge/🐍Python-3.10-4ecdc4?style=for-the-badge&logo=python&logoColor=white&labelColor=1a1a2e">
+      <img src="https://img.shields.io/badge/🐍Python-3.10+-4ecdc4?style=for-the-badge&logo=python&logoColor=white&labelColor=1a1a2e">
       <a href="https://pypi.org/project/lightrag-hku/"><img src="https://img.shields.io/pypi/v/lightrag-hku.svg?style=for-the-badge&logo=pypi&logoColor=white&labelColor=1a1a2e&color=ff6b6b"></a>
     </p>
     <p>
-      <a href="https://discord.gg/yF2MmDJyGJ"><img src="https://img.shields.io/badge/💬Discord-Community-7289da?style=for-the-badge&logo=discord&logoColor=white&labelColor=1a1a2e"></a>
-      <a href="https://github.com/HKUDS/LightRAG/issues/285"><img src="https://img.shields.io/badge/💬WeChat-Group-07c160?style=for-the-badge&logo=wechat&logoColor=white&labelColor=1a1a2e"></a>
-    </p>
-    <p>
-      <a href="README-zh.md"><img src="https://img.shields.io/badge/🇨🇳中文版-1a1a2e?style=for-the-badge"></a>
-      <a href="README.md"><img src="https://img.shields.io/badge/🇺🇸English-1a1a2e?style=for-the-badge"></a>
-    </p>
-    <p>
-      <a href="https://pepy.tech/projects/lightrag-hku"><img src="https://static.pepy.tech/personalized-badge/lightrag-hku?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads"></a>
+      <img src="https://img.shields.io/badge/📝License-MIT-4ecdc4?style=for-the-badge&logoColor=white&labelColor=1a1a2e">
     </p>
   </div>
 </div>
@@ -50,124 +38,214 @@
 </div>
 
 ---
-## 🎉 News
-- [2025.11]🎯[New Feature]: Integrated **RAGAS for Evaluation** and **Langfuse for Tracing**. Updated the API to return retrieved contexts alongside query results to support context precision metrics.
-- [2025.10]🎯[Scalability Enhancement]: Eliminated processing bottlenecks to support **Large-Scale Datasets Efficiently**.
-- [2025.09]🎯[New Feature] Enhances knowledge graph extraction accuracy for **Open-Sourced LLMs** such as Qwen3-30B-A3B.
-- [2025.08]🎯[New Feature] **Reranker** is now supported, significantly boosting performance for mixed queries (set as default query mode).
-- [2025.08]🎯[New Feature] Added **Document Deletion** with automatic KG regeneration to ensure optimal query performance.
-- [2025.06]🎯[New Release] Our team has released [RAG-Anything](https://github.com/HKUDS/RAG-Anything) — an **All-in-One Multimodal RAG** system for seamless processing of text, images, tables, and equations.
-- [2025.06]🎯[New Feature] LightRAG now supports comprehensive multimodal data handling through [RAG-Anything](https://github.com/HKUDS/RAG-Anything) integration, enabling seamless document parsing and RAG capabilities across diverse formats including PDFs, images, Office documents, tables, and formulas. Please refer to the new [multimodal section](https://github.com/HKUDS/LightRAG/?tab=readme-ov-file#multimodal-document-processing-rag-anything-integration) for details.
-- [2025.03]🎯[New Feature] LightRAG now supports citation functionality, enabling proper source attribution and enhanced document traceability.
-- [2025.02]🎯[New Feature] You can now use MongoDB as an all-in-one storage solution for unified data management.
-- [2025.02]🎯[New Release] Our team has released [VideoRAG](https://github.com/HKUDS/VideoRAG)-a RAG system for understanding extremely long-context videos
-- [2025.01]🎯[New Release] Our team has released [MiniRAG](https://github.com/HKUDS/MiniRAG) making RAG simpler with small models.
-- [2025.01]🎯You can now use PostgreSQL as an all-in-one storage solution for data management.
-- [2024.11]🎯[New Resource] A comprehensive guide to LightRAG is now available on [LearnOpenCV](https://learnopencv.com/lightrag). — explore in-depth tutorials and best practices. Many thanks to the blog author for this excellent contribution!
-- [2024.11]🎯[New Feature] Introducing the LightRAG WebUI — an interface that allows you to insert, query, and visualize LightRAG knowledge through an intuitive web-based dashboard.
-- [2024.11]🎯[New Feature] You can now [use Neo4J for Storage](https://github.com/HKUDS/LightRAG?tab=readme-ov-file#using-neo4j-for-storage)-enabling graph database support.
-- [2024.10]🎯[New Feature] We've added a link to a [LightRAG Introduction Video](https://youtu.be/oageL-1I0GE). — a walkthrough of LightRAG's capabilities. Thanks to the author for this excellent contribution!
-- [2024.10]🎯[New Channel] We have created a [Discord channel](https://discord.gg/yF2MmDJyGJ)!💬 Welcome to join our community for sharing, discussions, and collaboration! 🎉🎉
-- [2024.10]🎯[New Feature] LightRAG now supports [Ollama models](https://github.com/HKUDS/LightRAG?tab=readme-ov-file#quick-start)!
 
-<details>
-  <summary style="font-size: 1.4em; font-weight: bold; cursor: pointer; display: list-item;">
-    Algorithm Flowchart
-  </summary>
+## ⚠️ Repository Notice
 
-![LightRAG Indexing Flowchart](https://learnopencv.com/wp-content/uploads/2024/11/LightRAG-VectorDB-Json-KV-Store-Indexing-Flowchart-scaled.jpg)
-*Figure 1: LightRAG Indexing Flowchart - Img Caption : [Source](https://learnopencv.com/lightrag/)*
-![LightRAG Retrieval and Querying Flowchart](https://learnopencv.com/wp-content/uploads/2024/11/LightRAG-Querying-Flowchart-Dual-Level-Retrieval-Generation-Knowledge-Graphs-scaled.jpg)
-*Figure 2: LightRAG Retrieval and Querying Flowchart - Img Caption : [Source](https://learnopencv.com/lightrag/)*
+**This repository is a fork and enhancement of [LightRAG](https://github.com/HKUDS/LightRAG)**, originally developed by the HKUDS (Hong Kong University Data Science Lab).
 
-</details>
+### What's New in This Fork
+
+This fork includes significant improvements and new features beyond the original LightRAG implementation:
+
+- **MinIO Integration**: Complete document storage solution with MinIO object storage, presigned URLs, and secure document access
+- **Enhanced Document API**: Advanced document management with page number extraction, clickable citations, and hyperlink support
+- **Reranking Improvements**: Comprehensive reranking functionality for better retrieval accuracy
+- **Chatbot Widget**: Embeddable chatbot widget for external websites and applications
+- **Infrastructure Enhancements**: Docker Compose configurations, nginx integration, and improved deployment options
+- **Migration Utilities**: Tools for migrating existing document storage to MinIO
+- **WebUI Enhancements**: Improved document management interface, better citation display, and enhanced user experience
+- **Core Improvements**: Enhanced error handling, better performance, and improved extensibility
+
+### Attribution
+
+This project is based on the excellent work of the HKUDS team. All original LightRAG functionality remains intact, with additional features and improvements layered on top. For the original implementation, please visit: [https://github.com/HKUDS/LightRAG](https://github.com/HKUDS/LightRAG)
+
+---
+
+## 📖 Overview
+
+**LightRAG** is a Retrieval-Augmented Generation (RAG) framework that combines knowledge graphs with vector similarity search. This fork maintains all original LightRAG features while adding significant enhancements for production use.
+
+This implementation includes the full LightRAG feature set with support for multiple LLM providers, various storage backends, a web UI, and comprehensive document processing capabilities.
+
+**Key Features:**
+- 🐳 **Docker-First Deployment**: Complete containerized setup with MinIO for document storage
+- 🚀 **NVIDIA Integration**: Native support for NVIDIA NIM models (LLM, Embedding, Reranking)
+- 📊 **Comprehensive Storage Options**: Support for PostgreSQL, Neo4j, MongoDB, Redis, and more
+- 🎨 **Modern Web UI**: React-based interface for document management and graph visualization
+- 🔄 **Multimodal Support**: Integration with RAG-Anything for advanced document processing
+
+> **Current Version**: v1.4.9.9 | **Python**: 3.10+ | **License**: MIT | **Deployment**: Docker Recommended
+
+---
+
+## 📑 Table of Contents
+
+- [Overview](#-overview)
+- [Installation](#installation)
+  - [Docker Setup (Recommended)](#-docker-setup-recommended)
+  - [Local Installation (Alternative)](#-local-installation-alternative)
+- [Quick Start](#quick-start)
+  - [Quick Start for LightRAG Server (Docker)](#quick-start-for-lightrag-server-docker)
+- [Programming with LightRAG Core](#programming-with-lightrag-core)
+- [NVIDIA Integration](#nvidia-integration)
+- [Storage Options](#storage)
+- [Document Management](#insert)
+- [Entity & Relation Management](#edit-entities-and-relations)
+- [Query Modes](#query-param)
+- [Multimodal Processing](#multimodal-document-processing-rag-anything-integration)
+- [Evaluation & Observability](#langfuse-observability-integration)
+- [API & WebUI](#lightrag-api)
+- [Acknowledgments](#-acknowledgments)
+- [Citation](#-citation)
+
+---
 
 ## Installation
 
-> **💡 Using uv for Package Management**: This project uses [uv](https://docs.astral.sh/uv/) for fast and reliable Python package management.
-> Install uv first: `curl -LsSf https://astral.sh/uv/install.sh | sh` (Unix/macOS) or `powershell -c "irm https://astral.sh/uv/install.ps1 | iex"` (Windows)
->
-> **Note**: You can also use pip if you prefer, but uv is recommended for better performance and more reliable dependency management.
->
-> **📦 Offline Deployment**: For offline or air-gapped environments, see the [Offline Deployment Guide](./docs/OfflineDeployment.md) for instructions on pre-installing all dependencies and cache files.
+### 🐳 Docker Setup (Recommended)
 
-### Install LightRAG Server
+LightRAG is optimized for Docker deployment, providing a complete containerized solution with MinIO for document storage.
 
-The LightRAG Server is designed to provide Web UI and API support. The Web UI facilitates document indexing, knowledge graph exploration, and a simple RAG query interface. LightRAG Server also provide an Ollama compatible interfaces, aiming to emulate LightRAG as an Ollama chat model. This allows AI chat bot, such as Open WebUI, to access LightRAG easily.
+#### Prerequisites
 
-* Install from PyPI
+- [Docker](https://www.docker.com/get-started) and [Docker Compose](https://docs.docker.com/compose/install/) installed
+- NVIDIA API key (optional, for NVIDIA models)
 
+#### Quick Start with Docker
+
+1. **Clone and navigate to the repository:**
 ```bash
-# Using uv (recommended)
-uv pip install "lightrag-hku[api]"
-# Or using pip
-# pip install "lightrag-hku[api]"
-
-cp env.example .env  # Update the .env with your LLM and embedding configurations
-
-lightrag-server
+git clone <repository-url>
+cd LightRAG
 ```
 
-* Installation from Source
+2. **Configure environment variables:**
+```bash
+cp env.example .env
+# Edit .env with your API keys and model configurations
+```
+
+3. **Start the services:**
+```bash
+docker-compose up -d
+```
+
+4. **Access the services:**
+- **Web UI**: http://localhost:9621
+- **API Documentation**: http://localhost:9621/docs
+- **MinIO Console**: http://localhost:9001 (default: minioadmin/minioadmin)
+
+The Docker setup includes:
+- **LightRAG Server**: Full-featured API server with Web UI
+- **MinIO**: Object storage for secure document sharing and management (automatically configured)
+- **Automatic health checks**: Services restart automatically if they fail
+- **Volume persistence**: Data stored in `./data/` directory
+- **Hot-reload support**: Configuration changes via `.env` file
+
+**MinIO Configuration** (Optional):
+MinIO is automatically started with Docker Compose. To configure MinIO settings, add to your `.env`:
+```bash
+MINIO_ENDPOINT=minio:9000  # Use 'minio' hostname in Docker
+MINIO_ACCESS_KEY=minioadmin
+MINIO_SECRET_KEY=minioadmin
+MINIO_BUCKET=lightrag-documents
+MINIO_SECURE=false
+```
+
+#### Docker Commands
 
 ```bash
-git clone https://github.com/HKUDS/LightRAG.git
+# Start services
+docker-compose up -d
+
+# View logs
+docker-compose logs -f lightrag
+
+# Stop services
+docker-compose down
+
+# Rebuild and restart
+docker-compose build lightrag
+docker-compose up -d
+
+# Check service status
+docker-compose ps
+
+#### Build Optimization Tips
+
+To avoid unnecessary rebuilds:
+
+- **Use existing images**: Run `docker-compose up -d` (without `--build`) to use cached images
+- **Rebuild only when needed**: Use `docker-compose up --build` only when:
+  - Dockerfile changes
+  - Dependencies in `pyproject.toml` change
+  - Frontend dependencies change
+- **Force full rebuild**: Use `docker-compose build --no-cache lightrag` for a complete rebuild
+- **Development mode**: Use `docker-compose.dev.yml` or create `docker-compose.override.yml` to mount source code as volumes (no rebuild needed for code changes)
+
+Example development setup:
+```bash
+# Copy the example override file
+cp docker-compose.override.yml.example docker-compose.override.yml
+
+# Start with live code reload (no rebuild needed for code changes)
+docker-compose up -d
+```
+```
+
+### 📦 Local Installation (Alternative)
+
+For development or if you prefer local installation:
+
+#### Prerequisites
+
+- Python 3.10 or higher
+- [Bun](https://bun.sh/) (for building the frontend)
+- Virtual environment (recommended)
+
+#### Setup Steps
+
+1. **Navigate to the repository directory:**
+```bash
 cd LightRAG
+```
 
-# Using uv (recommended)
-# Note: uv sync automatically creates a virtual environment in .venv/
-uv sync --extra api
-source .venv/bin/activate  # Activate the virtual environment (Linux/macOS)
-# Or on Windows: .venv\Scripts\activate
+2. **Create and activate a virtual environment:**
+```bash
+python -m venv .venv
+source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+```
 
-# Or using pip with virtual environment
-# python -m venv .venv
-# source .venv/bin/activate  # Windows: .venv\Scripts\activate
-# pip install -e ".[api]"
+3. **Install the package in editable mode:**
+```bash
+# For API/Server with Web UI
+pip install -e ".[api]"
 
-cp env.example .env  # Update the .env with your LLM and embedding configurations
+# Or for core only
+pip install -e .
+```
 
-# Build front-end artifacts
+4. **Build the frontend (if using API/Server):**
+```bash
 cd lightrag_webui
 bun install --frozen-lockfile
 bun run build
 cd ..
+```
 
+5. **Configure environment variables:**
+```bash
+cp env.example .env
+# Edit .env with your LLM and embedding model configurations
+```
+
+6. **Start the server (if using API):**
+```bash
 lightrag-server
 ```
 
-* Launching the LightRAG Server with Docker Compose
-
-```bash
-git clone https://github.com/HKUDS/LightRAG.git
-cd LightRAG
-cp env.example .env  # Update the .env with your LLM and embedding configurations
-# modify LLM and Embedding settings in .env
-docker compose up
-```
-
-> Historical versions of LightRAG docker images can be found here: [LightRAG Docker Images]( https://github.com/HKUDS/LightRAG/pkgs/container/lightrag)
-
-### Install  LightRAG Core
-
-* Install from source (Recommended)
-
-```bash
-cd LightRAG
-# Note: uv sync automatically creates a virtual environment in .venv/
-uv sync
-source .venv/bin/activate  # Activate the virtual environment (Linux/macOS)
-# Or on Windows: .venv\Scripts\activate
-
-# Or: pip install -e .
-```
-
-* Install from PyPI
-
-```bash
-uv pip install lightrag-hku
-# Or: pip install lightrag-hku
-```
+The server will be available at `http://localhost:9621` by default.
 
 ## Quick Start
 
@@ -180,18 +258,57 @@ LightRAG's demands on the capabilities of Large Language Models (LLMs) are signi
   - The context length should be at least 32KB, with 64KB being recommended.
   - It is not recommended to choose reasoning models during the document indexing stage.
   - During the query stage, it is recommended to choose models with stronger capabilities than those used in the indexing stage to achieve better query results.
+  - **NVIDIA Models**: LightRAG supports NVIDIA NIM (NVIDIA Inference Microservices) models via OpenAI-compatible API, including `nvidia/llama-3.1-nemotron-70b-instruct` (128k context).
 - **Embedding Model**:
   - A high-performance Embedding model is essential for RAG.
-  - We recommend using mainstream multilingual Embedding models, such as: `BAAI/bge-m3` and `text-embedding-3-large`.
+  - We recommend using mainstream multilingual Embedding models, such as: `BAAI/bge-m3`, `text-embedding-3-large`, or NVIDIA embedding models.
+  - **NVIDIA Embeddings**: Supports `nvidia/llama-3.2-nv-embedqa-1b-v1` and other NVIDIA embedding models via OpenAI-compatible API.
   - **Important Note**: The Embedding model must be determined before document indexing, and the same model must be used during the document query phase. For certain storage solutions (e.g., PostgreSQL), the vector dimension must be defined upon initial table creation. Therefore, when changing embedding models, it is necessary to delete the existing vector-related tables and allow LightRAG to recreate them with the new dimensions.
 - **Reranker Model Configuration**:
   - Configuring a Reranker model can significantly enhance LightRAG's retrieval performance.
   - When a Reranker model is enabled, it is recommended to set the "mix mode" as the default query mode.
-  - We recommend using mainstream Reranker models, such as: `BAAI/bge-reranker-v2-m3` or models provided by services like Jina.
+  - We recommend using mainstream Reranker models, such as: `BAAI/bge-reranker-v2-m3`, models provided by services like Jina, or **NVIDIA reranker models**.
+  - **NVIDIA Reranking**: Supports `nvidia/llama-3.2-nv-rerankqa-1b-v2` via NVIDIA AI API for high-performance reranking.
 
-### Quick Start for LightRAG Server
+### Quick Start for LightRAG Server (Docker)
 
-* For more information about LightRAG Server, please refer to [LightRAG Server](./lightrag/api/README.md).
+**Using Docker (Recommended):**
+
+1. **Start the services:**
+```bash
+docker-compose up -d
+```
+
+2. **Configure your API keys in `.env`:**
+```bash
+# For NVIDIA models (example)
+LLM_BINDING=openai
+LLM_MODEL=nvidia/llama-3.1-nemotron-70b-instruct
+LLM_BINDING_HOST=https://integrate.api.nvidia.com/v1
+LLM_BINDING_API_KEY=your_nvidia_api_key
+
+EMBEDDING_BINDING=openai
+EMBEDDING_MODEL=nvidia/llama-3.2-nv-embedqa-1b-v1
+EMBEDDING_BINDING_HOST=https://integrate.api.nvidia.com/v1
+EMBEDDING_BINDING_API_KEY=your_nvidia_api_key
+
+# Enable NVIDIA reranking
+RERANK_BINDING=nvidia
+RERANK_MODEL=nvidia/llama-3.2-nv-rerankqa-1b-v2
+RERANK_BINDING_HOST=https://ai.api.nvidia.com/v1/retrieval
+RERANK_BINDING_API_KEY=your_nvidia_api_key
+```
+
+3. **Restart the container to apply changes:**
+```bash
+docker-compose restart lightrag
+```
+
+4. **Access the Web UI:**
+   - Open http://localhost:9621 in your browser
+   - Upload documents and start querying!
+
+**For more information about LightRAG Server, please refer to [LightRAG Server](./lightrag/api/README.md).**
 
 ### Quick Start for LightRAG core
 
@@ -213,6 +330,66 @@ For a streaming response implementation example, please see `examples/lightrag_o
 **Note 1**: When running the demo program, please be aware that different test scripts may use different embedding models. If you switch to a different embedding model, you must clear the data directory (`./dickens`); otherwise, the program may encounter errors. If you wish to retain the LLM cache, you can preserve the `kv_store_llm_response_cache.json` file while clearing the data directory.
 
 **Note 2**: Only `lightrag_openai_demo.py` and `lightrag_openai_compatible_demo.py` are officially supported sample codes. Other sample files are community contributions that haven't undergone full testing and optimization.
+
+## NVIDIA Integration
+
+LightRAG provides comprehensive support for NVIDIA NIM (NVIDIA Inference Microservices) models, enabling high-performance RAG workflows with NVIDIA's optimized models.
+
+### Features
+
+- **LLM Support**: Use NVIDIA models like `nvidia/llama-3.1-nemotron-70b-instruct` (128k context) via OpenAI-compatible API
+- **Embedding Support**: Leverage NVIDIA embedding models such as `nvidia/llama-3.2-nv-embedqa-1b-v1`
+- **Reranking Support**: High-performance reranking with `nvidia/llama-3.2-nv-rerankqa-1b-v2`
+- **Docker-Ready**: Full configuration support via environment variables
+
+### Quick Configuration
+
+**For Docker deployment**, add to your `.env` file:
+
+```bash
+# NVIDIA LLM Configuration
+LLM_BINDING=openai
+LLM_MODEL=nvidia/llama-3.1-nemotron-70b-instruct
+LLM_BINDING_HOST=https://integrate.api.nvidia.com/v1
+LLM_BINDING_API_KEY=your_nvidia_api_key
+
+# NVIDIA Embedding Configuration
+EMBEDDING_BINDING=openai
+EMBEDDING_MODEL=nvidia/llama-3.2-nv-embedqa-1b-v1
+EMBEDDING_DIM=2048
+EMBEDDING_BINDING_HOST=https://integrate.api.nvidia.com/v1
+EMBEDDING_BINDING_API_KEY=your_nvidia_api_key
+
+# NVIDIA Reranking Configuration
+RERANK_BINDING=nvidia
+RERANK_MODEL=nvidia/llama-3.2-nv-rerankqa-1b-v2
+RERANK_BINDING_HOST=https://ai.api.nvidia.com/v1/retrieval
+RERANK_BINDING_API_KEY=your_nvidia_api_key
+```
+
+**For programmatic usage**, see the [NVIDIA Integration Example](#using-nvidia-nim-models) in the LLM and Embedding Injection section.
+
+### Available NVIDIA Models
+
+- **LLM Models**: 
+  - `nvidia/llama-3.1-nemotron-70b-instruct` (128k context, recommended)
+  - Other NVIDIA NIM models available at [NVIDIA NIM Catalog](https://build.nvidia.com/nim)
+  
+- **Embedding Models**:
+  - `nvidia/llama-3.2-nv-embedqa-1b-v1` (2048 dimensions)
+  - `nvidia/nv-embedqa-e5-v5`
+  - See [NVIDIA Embedding Models](https://build.nvidia.com/nim?filters=usecase%3Ausecase_text_to_embedding)
+
+- **Reranker Models**:
+  - `nvidia/llama-3.2-nv-rerankqa-1b-v2` (recommended)
+  - See [NVIDIA Reranking API](https://ai.api.nvidia.com/v1/retrieval)
+
+### Getting Your NVIDIA API Key
+
+1. Sign up at [NVIDIA Developer](https://developer.nvidia.com/)
+2. Navigate to API Keys section
+3. Create a new API key
+4. Add it to your `.env` file as `NVIDIA_API_KEY` or use it in the respective `*_API_KEY` fields
 
 ## Programming with LightRAG Core
 
@@ -246,7 +423,8 @@ async def initialize_rag():
         llm_model_func=gpt_4o_mini_complete,
     )
     # IMPORTANT: Both initialization calls are required!
-    await rag.initialize_storages()  # Initialize storage backends    return rag
+    await rag.initialize_storages()  # Initialize storage backends
+    return rag
 
 async def main():
     try:
@@ -396,6 +574,84 @@ class QueryParam:
 ### LLM and Embedding Injection
 
 LightRAG requires the utilization of LLM and Embedding models to accomplish document indexing and querying tasks. During the initialization phase, it is necessary to inject the invocation methods of the relevant models into LightRAG：
+
+<details>
+<summary> <b>Using NVIDIA NIM Models</b> </summary>
+
+* LightRAG provides native support for NVIDIA NIM (NVIDIA Inference Microservices) models via OpenAI-compatible API:
+
+```python
+import os
+import numpy as np
+from lightrag.utils import wrap_embedding_func_with_attrs
+from lightrag.llm.openai import openai_complete_if_cache
+from lightrag.llm.nvidia_openai import nvidia_openai_embed
+from lightrag.utils import EmbeddingFunc
+
+NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "your_nvidia_api_key")
+
+async def llm_model_func(
+    prompt, system_prompt=None, history_messages=[], keyword_extraction=False, **kwargs
+) -> str:
+    return await openai_complete_if_cache(
+        "nvidia/llama-3.1-nemotron-70b-instruct",  # 128k context length
+        prompt,
+        system_prompt=system_prompt,
+        history_messages=history_messages,
+        api_key=NVIDIA_API_KEY,
+        base_url="https://integrate.api.nvidia.com/v1",
+        **kwargs
+    )
+
+@wrap_embedding_func_with_attrs(embedding_dim=2048, max_token_size=8192)
+async def embedding_func(texts: list[str]) -> np.ndarray:
+    return await nvidia_openai_embed.func(
+        texts,
+        model="nvidia/llama-3.2-nv-embedqa-1b-v1",
+        api_key=NVIDIA_API_KEY,
+        base_url="https://integrate.api.nvidia.com/v1",
+        input_type="passage",  # "query" for retrieval, "passage" for embedding
+        trunc="END",  # Handle long inputs
+        encode="float",
+    )
+
+async def initialize_rag():
+    rag = LightRAG(
+        working_dir=WORKING_DIR,
+        llm_model_func=llm_model_func,
+        embedding_func=embedding_func  # Pass the decorated function directly
+    )
+
+    await rag.initialize_storages()
+    return rag
+```
+
+**NVIDIA Model Options:**
+- **LLM Models**: `nvidia/llama-3.1-nemotron-70b-instruct` (128k context), and other NVIDIA NIM models
+- **Embedding Models**: `nvidia/llama-3.2-nv-embedqa-1b-v1`, `nvidia/nv-embedqa-e5-v5`
+- **Reranker Models**: `nvidia/llama-3.2-nv-rerankqa-1b-v2` (via `nvidia_rerank` function)
+
+**For Docker deployment**, configure in `.env`:
+```bash
+LLM_BINDING=openai
+LLM_MODEL=nvidia/llama-3.1-nemotron-70b-instruct
+LLM_BINDING_HOST=https://integrate.api.nvidia.com/v1
+LLM_BINDING_API_KEY=your_nvidia_api_key
+
+EMBEDDING_BINDING=openai
+EMBEDDING_MODEL=nvidia/llama-3.2-nv-embedqa-1b-v1
+EMBEDDING_BINDING_HOST=https://integrate.api.nvidia.com/v1
+EMBEDDING_BINDING_API_KEY=your_nvidia_api_key
+
+RERANK_BINDING=nvidia
+RERANK_MODEL=nvidia/llama-3.2-nv-rerankqa-1b-v2
+RERANK_BINDING_HOST=https://ai.api.nvidia.com/v1/retrieval
+RERANK_BINDING_API_KEY=your_nvidia_api_key
+```
+
+For a complete example, see `examples/unofficial-sample/lightrag_nvidia_demo.py`.
+
+</details>
 
 <details>
 <summary> <b>Using Open AI-like APIs</b> </summary>
@@ -639,13 +895,26 @@ if __name__ == "__main__":
 
 ### Rerank Function Injection
 
-To enhance retrieval quality, documents can be re-ranked based on a more effective relevance scoring model. The `rerank.py` file provides three Reranker provider driver functions:
+To enhance retrieval quality, documents can be re-ranked based on a more effective relevance scoring model. The `rerank.py` file provides four Reranker provider driver functions:
 
 * **Cohere / vLLM**: `cohere_rerank`
 * **Jina AI**: `jina_rerank`
 * **Aliyun**: `ali_rerank`
+* **NVIDIA**: `nvidia_rerank` - High-performance reranking using NVIDIA NIM models
 
 You can inject one of these functions into the `rerank_model_func` attribute of the LightRAG object. This will enable LightRAG's query function to re-order retrieved text blocks using the injected function. For detailed usage, please refer to the `examples/rerank_example.py` file.
+
+**NVIDIA Reranking Example:**
+```python
+from lightrag.rerank import nvidia_rerank
+
+# Configure NVIDIA reranking
+rag = LightRAG(
+    working_dir=WORKING_DIR,
+    rerank_model_func=nvidia_rerank,
+    # ... other parameters
+)
+```
 
 ### User Prompt vs. Query
 
@@ -1903,27 +2172,9 @@ def extract_queries(file_path):
 
 ---
 
-## ⭐ Star History
+## 🤝 Acknowledgments
 
-<a href="https://star-history.com/#HKUDS/LightRAG&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=HKUDS/LightRAG&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=HKUDS/LightRAG&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=HKUDS/LightRAG&type=Date" />
- </picture>
-</a>
-
-## 🤝 Contribution
-
-<div align="center">
-  We thank all our contributors for their valuable contributions.
-</div>
-
-<div align="center">
-  <a href="https://github.com/HKUDS/LightRAG/graphs/contributors">
-    <img src="https://contrib.rocks/image?repo=HKUDS/LightRAG" style="border-radius: 15px; box-shadow: 0 0 20px rgba(0, 217, 255, 0.3);" />
-  </a>
-</div>
+This repository is based on the excellent [LightRAG](https://github.com/HKUDS/LightRAG) framework developed by the HKUDS (Hong Kong University Data Science Lab). I'm grateful to the original authors and contributors for their groundbreaking work in RAG systems.
 
 ---
 
@@ -1949,13 +2200,7 @@ primaryClass={cs.IR}
   </div>
   <div style="margin-top: 20px;">
     <a href="https://github.com/HKUDS/LightRAG" style="text-decoration: none;">
-      <img src="https://img.shields.io/badge/⭐%20Star%20us%20on%20GitHub-1a1a2e?style=for-the-badge&logo=github&logoColor=white">
-    </a>
-    <a href="https://github.com/HKUDS/LightRAG/issues" style="text-decoration: none;">
-      <img src="https://img.shields.io/badge/🐛%20Report%20Issues-ff6b6b?style=for-the-badge&logo=github&logoColor=white">
-    </a>
-    <a href="https://github.com/HKUDS/LightRAG/discussions" style="text-decoration: none;">
-      <img src="https://img.shields.io/badge/💬%20Discussions-4ecdc4?style=for-the-badge&logo=github&logoColor=white">
+      <img src="https://img.shields.io/badge/🔗%20Original%20Project-1a1a2e?style=for-the-badge&logo=github&logoColor=white">
     </a>
   </div>
 </div>
@@ -1964,7 +2209,7 @@ primaryClass={cs.IR}
   <div style="width: 100%; max-width: 600px; margin: 20px auto; padding: 20px; background: linear-gradient(135deg, rgba(0, 217, 255, 0.1) 0%, rgba(0, 217, 255, 0.05) 100%); border-radius: 15px; border: 1px solid rgba(0, 217, 255, 0.2);">
     <div style="display: flex; justify-content: center; align-items: center; gap: 15px;">
       <span style="font-size: 24px;">⭐</span>
-      <span style="color: #00d9ff; font-size: 18px;">Thank you for visiting LightRAG!</span>
+      <span style="color: #00d9ff; font-size: 18px;">Thank you for visiting my LightRAG repository!</span>
       <span style="font-size: 24px;">⭐</span>
     </div>
   </div>
