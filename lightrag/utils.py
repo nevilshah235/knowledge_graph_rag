@@ -10,6 +10,7 @@ import json
 import logging
 import logging.handlers
 import os
+import random
 import re
 import time
 import uuid
@@ -128,6 +129,57 @@ except ImportError:
     )
 
 
+def is_rate_limit_error(exception: Exception) -> bool:
+    """
+    Detect if an exception is a rate limit error from various providers.
+    
+    Args:
+        exception: The exception to check
+        
+    Returns:
+        True if the exception is a rate limit error, False otherwise
+    """
+    # Check exception type
+    exception_type = type(exception).__name__
+    exception_module = type(exception).__module__
+    
+    # Check for RateLimitError from various providers
+    if "RateLimitError" in exception_type:
+        return True
+    
+    # Check exception message for rate limit keywords
+    error_message = str(exception).lower()
+    rate_limit_keywords = [
+        "rate limit",
+        "rate_limit",
+        "429",
+        "too many requests",
+        "requests per minute",
+        "rpm",
+        "quota exceeded",
+        "throttl",
+    ]
+    if any(keyword in error_message for keyword in rate_limit_keywords):
+        return True
+    
+    # Check exception chain for rate limit errors
+    current_exception = exception
+    while current_exception is not None:
+        if "RateLimitError" in type(current_exception).__name__:
+            return True
+        # Check if it's a RetryError containing RateLimitError
+        if hasattr(current_exception, "last_attempt"):
+            last_attempt = getattr(current_exception, "last_attempt", None)
+            if last_attempt and hasattr(last_attempt, "exception"):
+                if is_rate_limit_error(last_attempt.exception):
+                    return True
+        current_exception = getattr(current_exception, "__cause__", None) or getattr(
+            current_exception, "__context__", None
+        )
+    
+    return False
+
+
 async def safe_vdb_operation_with_exception(
     operation: Callable,
     operation_name: str,
@@ -141,35 +193,64 @@ async def safe_vdb_operation_with_exception(
 
     This function ensures that VDB operations are executed with proper error handling
     and retry logic. If all retries fail, it raises an exception to maintain data consistency.
+    
+    For rate limit errors, uses exponential backoff with higher delays.
+    For other errors, uses fixed delay.
 
     Args:
         operation: The async operation to execute
         operation_name: Operation name for logging purposes
         entity_name: Entity name for logging purposes
-        max_retries: Maximum number of retry attempts
-        retry_delay: Delay between retries in seconds
+        max_retries: Maximum number of retry attempts (default: 3, increased to 5 for rate limit errors)
+        retry_delay: Delay between retries in seconds (for non-rate-limit errors)
         logger_func: Logger function to use for error messages
 
     Raises:
         Exception: When operation fails after all retry attempts
     """
     log_func = logger_func or logger.warning
+    
+    # Determine if we're dealing with a rate limit error (will be checked on first exception)
+    is_rate_limit = False
+    effective_max_retries = max_retries
 
-    for attempt in range(max_retries):
+    for attempt in range(effective_max_retries):
         try:
             await operation()
             return  # Success, return immediately
         except Exception as e:
-            if attempt >= max_retries - 1:
-                error_msg = f"VDB {operation_name} failed for {entity_name} after {max_retries} attempts: {e}"
+            # Check if this is a rate limit error (only check on first attempt)
+            if attempt == 0:
+                is_rate_limit = is_rate_limit_error(e)
+                if is_rate_limit:
+                    effective_max_retries = 5  # More retries for rate limit errors
+                    log_func(
+                        f"VDB {operation_name} rate limit error detected for {entity_name}, using exponential backoff"
+                    )
+            
+            if attempt >= effective_max_retries - 1:
+                error_msg = f"VDB {operation_name} failed for {entity_name} after {effective_max_retries} attempts: {e}"
                 log_func(error_msg)
                 raise Exception(error_msg) from e
             else:
-                log_func(
-                    f"VDB {operation_name} attempt {attempt + 1} failed for {entity_name}: {e}, retrying..."
-                )
-                if retry_delay > 0:
-                    await asyncio.sleep(retry_delay)
+                # Calculate delay based on error type
+                if is_rate_limit:
+                    # Exponential backoff for rate limit errors: 8s, 16s, 32s, 64s, 120s (capped)
+                    base_delay = min(8 * (2 ** attempt), 120)
+                    # Add jitter (0-2 seconds) to prevent thundering herd
+                    jitter = random.uniform(0, 2)
+                    delay = base_delay + jitter
+                    log_func(
+                        f"VDB {operation_name} attempt {attempt + 1} failed for {entity_name} (rate limit): {e}, retrying in {delay:.1f}s..."
+                    )
+                else:
+                    delay = retry_delay
+                    log_func(
+                        f"VDB {operation_name} attempt {attempt + 1} failed for {entity_name}: {e}, retrying in {delay}s..."
+                    )
+                
+                if delay > 0:
+                    await asyncio.sleep(delay)
 
 
 def get_env_value(
@@ -693,10 +774,19 @@ def priority_limit_async_func_call(
                             )
                         except Exception as e:
                             # Function execution error
-                            logger.error(
-                                f"{queue_name}: Error in decorated function for task {task_id}: {str(e)}"
-                            )
+                            # Check if it's a rate limit error for better logging
+                            if is_rate_limit_error(e):
+                                logger.warning(
+                                    f"{queue_name}: Rate limit error in decorated function for task {task_id}: {str(e)}. "
+                                    f"The @retry decorator will handle retries with exponential backoff."
+                                )
+                            else:
+                                logger.error(
+                                    f"{queue_name}: Error in decorated function for task {task_id}: {str(e)}"
+                                )
                             if not task_state.future.done():
+                                # Re-raise the exception so @retry decorator can handle it
+                                # Rate limit errors will be caught by the retry decorator on the embedding function
                                 task_state.future.set_exception(e)
                         finally:
                             # Clean up task state
@@ -3255,31 +3345,66 @@ def convert_to_user_format(
 
 def generate_reference_list_from_chunks(
     chunks: list[dict],
+    base_url: str = "/documents",
 ) -> tuple[list[dict], list[dict]]:
     """
     Generate reference list from chunks, prioritizing by occurrence frequency.
 
     This function extracts file_paths from chunks, counts their occurrences,
     sorts by frequency and first appearance order, creates reference_id mappings,
-    and builds a reference_list structure.
+    and builds a reference_list structure with page numbers and hyperlinks.
 
     Args:
         chunks: List of chunk dictionaries with file_path information
+        base_url: Base URL for generating document hyperlinks (default: "/documents")
 
     Returns:
         tuple: (reference_list, updated_chunks_with_reference_ids)
-            - reference_list: List of dicts with reference_id and file_path
+            - reference_list: List of dicts with reference_id, file_path, page_numbers, and hyperlink
             - updated_chunks_with_reference_ids: Original chunks with reference_id field added
     """
     if not chunks:
         return [], []
 
     # 1. Extract all valid file_paths and count their occurrences
+    # Also collect page numbers and doc_ids for each file_path
     file_path_counts = {}
-    for chunk in chunks:
+    file_path_to_page_numbers = {}  # Map file_path to set of page numbers
+    file_path_to_doc_id = {}  # Map file_path to doc_id (use first encountered)
+    
+    for i, chunk in enumerate(chunks):
         file_path = chunk.get("file_path", "")
         if file_path and file_path != "unknown_source":
             file_path_counts[file_path] = file_path_counts.get(file_path, 0) + 1
+            
+            # Collect page numbers
+            if file_path not in file_path_to_page_numbers:
+                file_path_to_page_numbers[file_path] = set()
+            
+            # Get page number(s) from chunk
+            page_number = chunk.get("page_number")
+            page_numbers = chunk.get("page_numbers")
+            
+            # Debug logging to see what's in chunks
+            if i < 3:  # Log first 3 chunks to see their structure
+                logger.info(f"[generate_reference_list_from_chunks] Chunk {i} for {file_path}: has page_number={page_number}, has page_numbers={page_numbers}, chunk keys={list(chunk.keys())}")
+            
+            if page_number is not None:
+                file_path_to_page_numbers[file_path].add(page_number)
+            elif page_numbers is not None:
+                if isinstance(page_numbers, list):
+                    file_path_to_page_numbers[file_path].update(page_numbers)
+                else:
+                    file_path_to_page_numbers[file_path].add(page_numbers)
+            
+            # Store doc_id for hyperlink generation
+            if file_path not in file_path_to_doc_id:
+                doc_id = chunk.get("full_doc_id", "")
+                if doc_id:
+                    file_path_to_doc_id[file_path] = doc_id
+                    # Debug logging to verify doc_id format
+                    if i < 3:  # Log first 3 chunks to see doc_id format
+                        logger.debug(f"[generate_reference_list_from_chunks] Chunk {i} - file_path={file_path}, full_doc_id={doc_id}")
 
     # 2. Sort file paths by frequency (descending), then by first appearance order
     # Create a list of (file_path, count, first_index) tuples
@@ -3311,9 +3436,39 @@ def generate_reference_list_from_chunks(
             chunk_copy["reference_id"] = ""
         updated_chunks.append(chunk_copy)
 
-    # 5. Build reference_list
+    # 5. Build reference_list with page numbers and hyperlinks
     reference_list = []
     for i, file_path in enumerate(unique_file_paths):
-        reference_list.append({"reference_id": str(i + 1), "file_path": file_path})
+        ref_id = str(i + 1)
+        
+        # Get sorted page numbers for this file_path
+        page_nums = sorted(file_path_to_page_numbers.get(file_path, set()))
+        
+        # Generate hyperlink
+        doc_id = file_path_to_doc_id.get(file_path, "")
+        hyperlink = None
+        if doc_id:
+            # Use first page number if available, otherwise no page parameter
+            # Use hash fragment (#page=X) for browser-compatible PDF navigation
+            if page_nums:
+                hyperlink = f"{base_url}/{doc_id}/view#page={page_nums[0]}"
+            else:
+                hyperlink = f"{base_url}/{doc_id}/view"
+        
+        ref_item = {
+            "reference_id": ref_id,
+            "file_path": file_path,
+        }
+        
+        if page_nums:
+            ref_item["page_numbers"] = page_nums
+        
+        if hyperlink:
+            ref_item["hyperlink"] = hyperlink
+        
+        # Debug logging for hyperlink generation (using INFO level so it shows up)
+        logger.info(f"[generate_reference_list_from_chunks] Generated reference {ref_id}: file_path={file_path}, doc_id={doc_id}, hyperlink={hyperlink}, page_nums={page_nums if page_nums else 'None'}")
+        
+        reference_list.append(ref_item)
 
     return reference_list, updated_chunks

@@ -96,6 +96,49 @@ def _truncate_entity_identifier(
     return display_value
 
 
+def _get_page_numbers_for_chunk(
+    chunk_content: str,
+    chunk_start_char: int,
+    content: str,
+    page_boundaries: list[dict[str, Any]] | None,
+) -> int | list[int] | None:
+    """Determine page number(s) for a chunk based on its position in content.
+    
+    Args:
+        chunk_content: The chunk text content
+        chunk_start_char: Starting character position of chunk in content
+        content: Full document content
+        page_boundaries: List of page boundaries with start_char and end_char
+        
+    Returns:
+        int: Single page number if chunk spans one page
+        list[int]: List of page numbers if chunk spans multiple pages
+        None: If page_boundaries not available
+    """
+    if not page_boundaries:
+        return None
+    
+    chunk_end_char = chunk_start_char + len(chunk_content)
+    pages = []
+    
+    for boundary in page_boundaries:
+        page_start = boundary["start_char"]
+        page_end = boundary["end_char"]
+        page_num = boundary["page"]
+        
+        # Check if chunk overlaps with this page
+        if chunk_start_char < page_end and chunk_end_char > page_start:
+            pages.append(page_num)
+    
+    if not pages:
+        return None
+    elif len(pages) == 1:
+        return pages[0]
+    else:
+        # Return sorted list of pages
+        return sorted(pages)
+
+
 def chunking_by_token_size(
     tokenizer: Tokenizer,
     content: str,
@@ -103,6 +146,7 @@ def chunking_by_token_size(
     split_by_character_only: bool = False,
     chunk_overlap_token_size: int = 100,
     chunk_token_size: int = 1200,
+    page_boundaries: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     tokens = tokenizer.encode(content)
     results: list[dict[str, Any]] = []
@@ -139,26 +183,67 @@ def chunking_by_token_size(
                         )
                 else:
                     new_chunks.append((len(_tokens), chunk))
+        # Track character position for page number assignment
+        current_char_pos = 0
         for index, (_len, chunk) in enumerate(new_chunks):
-            results.append(
-                {
-                    "tokens": _len,
-                    "content": chunk.strip(),
-                    "chunk_order_index": index,
-                }
+            chunk_content = chunk.strip()
+            # Find chunk position in original content
+            chunk_start_char = content.find(chunk_content, current_char_pos)
+            if chunk_start_char == -1:
+                # Fallback: estimate position
+                chunk_start_char = current_char_pos
+            
+            page_numbers = _get_page_numbers_for_chunk(
+                chunk_content, chunk_start_char, content, page_boundaries
             )
+            
+            chunk_dict = {
+                "tokens": _len,
+                "content": chunk_content,
+                "chunk_order_index": index,
+            }
+            
+            if page_numbers is not None:
+                if isinstance(page_numbers, list):
+                    chunk_dict["page_numbers"] = page_numbers
+                else:
+                    chunk_dict["page_number"] = page_numbers
+            
+            results.append(chunk_dict)
+            current_char_pos = chunk_start_char + len(chunk_content)
     else:
+        # Track character position for page number assignment
+        current_char_pos = 0
         for index, start in enumerate(
             range(0, len(tokens), chunk_token_size - chunk_overlap_token_size)
         ):
-            chunk_content = tokenizer.decode(tokens[start : start + chunk_token_size])
-            results.append(
-                {
-                    "tokens": min(chunk_token_size, len(tokens) - start),
-                    "content": chunk_content.strip(),
-                    "chunk_order_index": index,
-                }
+            chunk_content = tokenizer.decode(tokens[start : start + chunk_token_size]).strip()
+            
+            # Find chunk position in original content
+            chunk_start_char = content.find(chunk_content, current_char_pos)
+            if chunk_start_char == -1:
+                # Fallback: estimate position based on token position
+                # Approximate: each token is roughly 4 characters on average
+                chunk_start_char = start * 4
+            
+            page_numbers = _get_page_numbers_for_chunk(
+                chunk_content, chunk_start_char, content, page_boundaries
             )
+            
+            chunk_dict = {
+                "tokens": min(chunk_token_size, len(tokens) - start),
+                "content": chunk_content,
+                "chunk_order_index": index,
+            }
+            
+            if page_numbers is not None:
+                if isinstance(page_numbers, list):
+                    chunk_dict["page_numbers"] = page_numbers
+                else:
+                    chunk_dict["page_number"] = page_numbers
+            
+            results.append(chunk_dict)
+            current_char_pos = chunk_start_char + len(chunk_content)
     return results
 
 
@@ -3100,7 +3185,41 @@ async def kg_query(
     )
 
     if context_result is None:
-        logger.info("[kg_query] No query context could be built; returning no-result.")
+        logger.info("[kg_query] No query context could be built; attempting to generate suggestions.")
+        # Try to generate suggestions from knowledge graph
+        suggestions = []
+        try:
+            suggestions = await _generate_query_suggestions_from_graph(
+                query,
+                knowledge_graph_inst,
+                entities_vdb,
+                relationships_vdb,
+                query_param,
+                max_suggestions=3,
+            )
+        except Exception as e:
+            logger.warning(f"Failed to generate query suggestions: {e}")
+        
+        # Build response with suggestions
+        if suggestions:
+            suggestions_text = "\n".join([f"{i+1}. {s}" for i, s in enumerate(suggestions)])
+            fail_response_with_suggestions = (
+                f"{PROMPTS['fail_response']}\n\n"
+                f"Here are some related topics you might want to explore:\n{suggestions_text}"
+            )
+            raw_data = {
+                "data": {},
+                "metadata": {
+                    "suggested_queries": suggestions,
+                    "failure_reason": "no_context",
+                },
+            }
+            return QueryResult(
+                content=fail_response_with_suggestions,
+                raw_data=raw_data,
+                is_streaming=False,
+            )
+        
         return None
 
     # Return different content based on query parameters
@@ -3211,6 +3330,41 @@ async def kg_query(
                 .replace("</system>", "")
                 .strip()
             )
+
+        # Check if LLM response indicates insufficient information
+        if _detect_insufficient_llm_response(response):
+            logger.info(
+                "[kg_query] LLM response indicates insufficient information; checking for suggestions."
+            )
+            # Check if we already have suggestions in metadata
+            raw_data = context_result.raw_data or {}
+            suggestions = raw_data.get("metadata", {}).get("suggested_queries", [])
+            
+            # If no suggestions yet, try to generate them
+            if not suggestions:
+                try:
+                    suggestions = await _generate_query_suggestions_from_graph(
+                        query,
+                        knowledge_graph_inst,
+                        entities_vdb,
+                        relationships_vdb,
+                        query_param,
+                        max_suggestions=3,
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to generate query suggestions: {e}")
+            
+            # Append suggestions to response if available
+            if suggestions:
+                suggestions_text = "\n".join([f"{i+1}. {s}" for i, s in enumerate(suggestions)])
+                response = (
+                    f"{response}\n\n"
+                    f"Here are some related topics you might want to explore:\n{suggestions_text}"
+                )
+                if "metadata" not in raw_data:
+                    raw_data["metadata"] = {}
+                raw_data["metadata"]["suggested_queries"] = suggestions
+                context_result.raw_data = raw_data
 
         return QueryResult(content=response, raw_data=context_result.raw_data)
     else:
@@ -3406,9 +3560,15 @@ async def _get_vector_context(
                     "content": result["content"],
                     "created_at": result.get("created_at", None),
                     "file_path": result.get("file_path", "unknown_source"),
+                    "full_doc_id": result.get("full_doc_id", ""),  # Include full_doc_id for hyperlink generation
                     "source_type": "vector",  # Mark the source type
                     "chunk_id": result.get("id"),  # Add chunk_id for deduplication
                 }
+                # Include page numbers if available
+                if "page_number" in result:
+                    chunk_with_metadata["page_number"] = result["page_number"]
+                elif "page_numbers" in result:
+                    chunk_with_metadata["page_numbers"] = result["page_numbers"]
                 valid_chunks.append(chunk_with_metadata)
 
         logger.info(
@@ -3813,6 +3973,23 @@ async def _merge_all_chunks(
     max_len = max(len(vector_chunks), len(entity_chunks), len(relation_chunks))
     origin_len = len(vector_chunks) + len(entity_chunks) + len(relation_chunks)
 
+    # Enrich vector chunks with page numbers from text_chunks_db (vector DB doesn't store page numbers)
+    vector_chunk_ids = [chunk.get("chunk_id") or chunk.get("id") for chunk in vector_chunks if chunk.get("chunk_id") or chunk.get("id")]
+    vector_chunk_data_map = {}
+    if vector_chunk_ids and text_chunks_db:
+        vector_chunk_data_list = await text_chunks_db.get_by_ids(vector_chunk_ids)
+        for chunk_id, chunk_data in zip(vector_chunk_ids, vector_chunk_data_list):
+            if chunk_data:
+                vector_chunk_data_map[chunk_id] = chunk_data
+                if "page_number" in chunk_data or "page_numbers" in chunk_data:
+                    logger.debug(
+                        f"[_merge_all_chunks] Page numbers found for chunk {chunk_id}: "
+                        f"page_number={chunk_data.get('page_number')}, page_numbers={chunk_data.get('page_numbers')}"
+                    )
+                # Debug: log if we found page numbers
+                if "page_number" in chunk_data or "page_numbers" in chunk_data:
+                    logger.debug(f"[_merge_all_chunks] Found page numbers for chunk {chunk_id}: page_number={chunk_data.get('page_number')}, page_numbers={chunk_data.get('page_numbers')}")
+
     for i in range(max_len):
         # Add from vector chunks first (Naive mode)
         if i < len(vector_chunks):
@@ -3820,13 +3997,25 @@ async def _merge_all_chunks(
             chunk_id = chunk.get("chunk_id") or chunk.get("id")
             if chunk_id and chunk_id not in seen_chunk_ids:
                 seen_chunk_ids.add(chunk_id)
-                merged_chunks.append(
-                    {
-                        "content": chunk["content"],
-                        "file_path": chunk.get("file_path", "unknown_source"),
-                        "chunk_id": chunk_id,
-                    }
-                )
+                merged_chunk = {
+                    "content": chunk["content"],
+                    "file_path": chunk.get("file_path", "unknown_source"),
+                    "full_doc_id": chunk.get("full_doc_id", ""),  # Preserve full_doc_id for hyperlink generation
+                    "chunk_id": chunk_id,
+                }
+                # Enrich with page numbers from text_chunks_db (vector DB doesn't store them)
+                if chunk_id in vector_chunk_data_map:
+                    chunk_data = vector_chunk_data_map[chunk_id]
+                    if "page_number" in chunk_data:
+                        merged_chunk["page_number"] = chunk_data["page_number"]
+                    elif "page_numbers" in chunk_data:
+                        merged_chunk["page_numbers"] = chunk_data["page_numbers"]
+                # Also check if page numbers are already in chunk (for backward compatibility)
+                elif "page_number" in chunk:
+                    merged_chunk["page_number"] = chunk["page_number"]
+                elif "page_numbers" in chunk:
+                    merged_chunk["page_numbers"] = chunk["page_numbers"]
+                merged_chunks.append(merged_chunk)
 
         # Add from entity chunks (Local mode)
         if i < len(entity_chunks):
@@ -3834,13 +4023,18 @@ async def _merge_all_chunks(
             chunk_id = chunk.get("chunk_id") or chunk.get("id")
             if chunk_id and chunk_id not in seen_chunk_ids:
                 seen_chunk_ids.add(chunk_id)
-                merged_chunks.append(
-                    {
-                        "content": chunk["content"],
-                        "file_path": chunk.get("file_path", "unknown_source"),
-                        "chunk_id": chunk_id,
-                    }
-                )
+                merged_chunk = {
+                    "content": chunk["content"],
+                    "file_path": chunk.get("file_path", "unknown_source"),
+                    "full_doc_id": chunk.get("full_doc_id", ""),  # Preserve full_doc_id for hyperlink generation
+                    "chunk_id": chunk_id,
+                }
+                # Include page numbers if available
+                if "page_number" in chunk:
+                    merged_chunk["page_number"] = chunk["page_number"]
+                elif "page_numbers" in chunk:
+                    merged_chunk["page_numbers"] = chunk["page_numbers"]
+                merged_chunks.append(merged_chunk)
 
         # Add from relation chunks (Global mode)
         if i < len(relation_chunks):
@@ -3848,13 +4042,18 @@ async def _merge_all_chunks(
             chunk_id = chunk.get("chunk_id") or chunk.get("id")
             if chunk_id and chunk_id not in seen_chunk_ids:
                 seen_chunk_ids.add(chunk_id)
-                merged_chunks.append(
-                    {
-                        "content": chunk["content"],
-                        "file_path": chunk.get("file_path", "unknown_source"),
-                        "chunk_id": chunk_id,
-                    }
-                )
+                merged_chunk = {
+                    "content": chunk["content"],
+                    "file_path": chunk.get("file_path", "unknown_source"),
+                    "full_doc_id": chunk.get("full_doc_id", ""),  # Preserve full_doc_id for hyperlink generation
+                    "chunk_id": chunk_id,
+                }
+                # Include page numbers if available
+                if "page_number" in chunk:
+                    merged_chunk["page_number"] = chunk["page_number"]
+                elif "page_numbers" in chunk:
+                    merged_chunk["page_numbers"] = chunk["page_numbers"]
+                merged_chunks.append(merged_chunk)
 
     logger.info(
         f"Round-robin merged chunks: {origin_len} -> {len(merged_chunks)} (deduplicated {origin_len - len(merged_chunks)})"
@@ -3967,12 +4166,16 @@ async def _build_context_str(
     # The actual tokens may be slightly less than available_chunk_tokens due to deduplication logic
     chunks_context = []
     for i, chunk in enumerate(truncated_chunks):
-        chunks_context.append(
-            {
-                "reference_id": chunk["reference_id"],
-                "content": chunk["content"],
-            }
-        )
+        chunk_data = {
+            "reference_id": chunk["reference_id"],
+            "content": chunk["content"],
+        }
+        # Add page numbers if available (gives LLM access to actual page numbers)
+        if "page_number" in chunk:
+            chunk_data["page_number"] = chunk["page_number"]
+        elif "page_numbers" in chunk:
+            chunk_data["page_numbers"] = chunk["page_numbers"]
+        chunks_context.append(chunk_data)
 
     text_units_str = "\n".join(
         json.dumps(text_unit, ensure_ascii=False) for text_unit in chunks_context
@@ -4224,6 +4427,194 @@ async def _get_node_data(
     return node_datas, use_relations
 
 
+def _is_chunks_insufficient(
+    chunks: list | None,
+    min_chunks: int = 3,
+    check_similarity: bool = False,
+    similarity_threshold: float = 0.7,
+) -> bool:
+    """
+    Check if chunks are insufficient for answering a query.
+    
+    Args:
+        chunks: List of chunks or None
+        min_chunks: Minimum number of chunks required
+        check_similarity: Whether to check similarity scores (if available)
+        similarity_threshold: Minimum average similarity threshold
+        
+    Returns:
+        True if chunks are insufficient, False otherwise
+    """
+    if chunks is None or len(chunks) == 0:
+        return True
+    if len(chunks) < min_chunks:
+        return True
+    if check_similarity:
+        # Check if average similarity is below threshold
+        # (if similarity scores are available in chunk metadata)
+        similarities = [
+            chunk.get("similarity", 1.0) 
+            for chunk in chunks 
+            if isinstance(chunk, dict) and "similarity" in chunk
+        ]
+        if similarities:
+            avg_similarity = sum(similarities) / len(similarities)
+            if avg_similarity < similarity_threshold:
+                return True
+    return False
+
+
+def _detect_insufficient_llm_response(response: str) -> bool:
+    """
+    Detect if LLM response indicates insufficient information.
+    
+    Args:
+        response: LLM response text
+        
+    Returns:
+        True if response indicates insufficient information, False otherwise
+    """
+    if not response:
+        return True
+    
+    response_lower = response.lower()
+    
+    # Phrases that indicate insufficient information
+    insufficient_phrases = [
+        "not directly mentioned",
+        "not found in the provided context",
+        "unfortunately, the provided information does not include",
+        "would need to refer to",
+        "not available in the provided",
+        "cannot be found in",
+        "does not include",
+        "not mentioned in",
+        "not specified in",
+        "not provided in",
+        "not available",
+        "unable to provide",
+    ]
+    
+    for phrase in insufficient_phrases:
+        if phrase in response_lower:
+            return True
+    
+    return False
+
+
+async def _generate_query_suggestions_from_graph(
+    query: str,
+    knowledge_graph_inst: BaseGraphStorage,
+    entities_vdb: BaseVectorStorage,
+    relationships_vdb: BaseVectorStorage,
+    query_param: QueryParam,
+    max_suggestions: int = 3,
+) -> list[str]:
+    """
+    Generate alternate query suggestions based on knowledge graph entities and relationships.
+    
+    Args:
+        query: Original query string
+        knowledge_graph_inst: Knowledge graph storage instance
+        entities_vdb: Entities vector database
+        relationships_vdb: Relationships vector database
+        query_param: Query parameters
+        max_suggestions: Maximum number of suggestions to generate
+        
+    Returns:
+        List of suggested query strings (up to max_suggestions)
+    """
+    suggestions = []
+    
+    try:
+        # Query entities_vdb for entities related to the original query
+        entity_results = await entities_vdb.query(query, top_k=min(5, max_suggestions * 2))
+        
+        if not entity_results:
+            # Try querying relationships_vdb as fallback
+            relationship_results = await relationships_vdb.query(query, top_k=min(5, max_suggestions * 2))
+            if relationship_results:
+                # Generate suggestions from relationships
+                for rel in relationship_results[:max_suggestions]:
+                    src_id = rel.get("src_id", "")
+                    tgt_id = rel.get("tgt_id", "")
+                    if src_id and tgt_id:
+                        suggestions.append(f"What is the relationship between {src_id} and {tgt_id}?")
+            return suggestions[:max_suggestions]
+        
+        # Extract entity names
+        entity_names = [r.get("entity_name", "") for r in entity_results if r.get("entity_name")]
+        
+        if not entity_names:
+            return suggestions
+        
+        # Get node data and relationships for these entities
+        nodes_dict = await knowledge_graph_inst.get_nodes_batch(entity_names)
+        edges_dict = await knowledge_graph_inst.get_nodes_edges_batch(entity_names)
+        
+        # Collect related entities and generate suggestions
+        seen_suggestions = set()
+        
+        for entity_name in entity_names[:max_suggestions * 2]:
+            if entity_name in seen_suggestions:
+                continue
+                
+            node_data = nodes_dict.get(entity_name)
+            if not node_data:
+                continue
+            
+            # Generate suggestion based on entity
+            entity_desc = node_data.get("description", "")
+            if entity_desc:
+                # Create a natural query about the entity
+                suggestion = f"Tell me about {entity_name}"
+                if suggestion not in seen_suggestions:
+                    suggestions.append(suggestion)
+                    seen_suggestions.add(suggestion)
+            
+            # Get relationships for this entity
+            entity_edges = edges_dict.get(entity_name, [])
+            for edge in entity_edges[:2]:  # Limit to 2 edges per entity
+                if len(suggestions) >= max_suggestions:
+                    break
+                    
+                # edge is a tuple (src, tgt)
+                if isinstance(edge, tuple) and len(edge) == 2:
+                    src, tgt = edge
+                    related_entity = tgt if src == entity_name else src
+                    
+                    # Get relationship data
+                    edge_data = await knowledge_graph_inst.get_edge(src, tgt)
+                    if edge_data:
+                        rel_keywords = edge_data.get("keywords", "")
+                        if rel_keywords:
+                            suggestion = f"How does {entity_name} relate to {related_entity}?"
+                        else:
+                            suggestion = f"What is the connection between {entity_name} and {related_entity}?"
+                    else:
+                        suggestion = f"Tell me about {entity_name} and {related_entity}"
+                    
+                    if suggestion not in seen_suggestions:
+                        suggestions.append(suggestion)
+                        seen_suggestions.add(suggestion)
+            
+            if len(suggestions) >= max_suggestions:
+                break
+        
+        # If we don't have enough suggestions, add simple entity-based ones
+        while len(suggestions) < max_suggestions and entity_names:
+            entity_name = entity_names.pop(0)
+            suggestion = f"What is {entity_name}?"
+            if suggestion not in seen_suggestions:
+                suggestions.append(suggestion)
+                seen_suggestions.add(suggestion)
+        
+    except Exception as e:
+        logger.warning(f"Error generating query suggestions: {e}")
+    
+    return suggestions[:max_suggestions]
+
+
 async def _find_most_related_edges_from_entities(
     node_datas: list[dict],
     query_param: QueryParam,
@@ -4426,6 +4817,7 @@ async def _find_related_text_unit_from_entities(
             chunk_data_copy = chunk_data.copy()
             chunk_data_copy["source_type"] = "entity"
             chunk_data_copy["chunk_id"] = chunk_id  # Add chunk_id for deduplication
+            # Page numbers are already included from chunk_data.copy() since they're in text_chunks_db
             result_chunks.append(chunk_data_copy)
 
             # Update chunk tracking if provided
@@ -4762,6 +5154,9 @@ async def naive_query(
     global_config: dict[str, str],
     hashing_kv: BaseKVStorage | None = None,
     system_prompt: str | None = None,
+    knowledge_graph_inst: BaseGraphStorage | None = None,
+    entities_vdb: BaseVectorStorage | None = None,
+    relationships_vdb: BaseVectorStorage | None = None,
 ) -> QueryResult | None:
     """
     Execute naive query and return unified QueryResult object.
@@ -4803,8 +5198,43 @@ async def naive_query(
 
     if chunks is None or len(chunks) == 0:
         logger.info(
-            "[naive_query] No relevant document chunks found; returning no-result."
+            "[naive_query] No relevant document chunks found; attempting to generate suggestions."
         )
+        # Try to generate suggestions if knowledge graph is available
+        suggestions = []
+        if knowledge_graph_inst and entities_vdb and relationships_vdb:
+            try:
+                suggestions = await _generate_query_suggestions_from_graph(
+                    query,
+                    knowledge_graph_inst,
+                    entities_vdb,
+                    relationships_vdb,
+                    query_param,
+                    max_suggestions=3,
+                )
+            except Exception as e:
+                logger.warning(f"Failed to generate query suggestions: {e}")
+        
+        # Build response with suggestions
+        if suggestions:
+            suggestions_text = "\n".join([f"{i+1}. {s}" for i, s in enumerate(suggestions)])
+            fail_response_with_suggestions = (
+                f"{PROMPTS['fail_response']}\n\n"
+                f"Here are some related topics you might want to explore:\n{suggestions_text}"
+            )
+            raw_data = {
+                "data": {},
+                "metadata": {
+                    "suggested_queries": suggestions,
+                    "failure_reason": "no_chunks",
+                },
+            }
+            return QueryResult(
+                content=fail_response_with_suggestions,
+                raw_data=raw_data,
+                is_streaming=False,
+            )
+        
         return None
 
     # Calculate dynamic token limit for chunks
@@ -4862,6 +5292,33 @@ async def naive_query(
     )
 
     logger.info(f"Final context: {len(processed_chunks_with_ref_ids)} chunks")
+
+    # Check if chunks are insufficient after processing
+    if _is_chunks_insufficient(processed_chunks_with_ref_ids, min_chunks=3):
+        logger.info(
+            "[naive_query] Insufficient chunks after processing; attempting to generate suggestions."
+        )
+        # Try to generate suggestions if knowledge graph is available
+        suggestions = []
+        if knowledge_graph_inst and entities_vdb and relationships_vdb:
+            try:
+                suggestions = await _generate_query_suggestions_from_graph(
+                    query,
+                    knowledge_graph_inst,
+                    entities_vdb,
+                    relationships_vdb,
+                    query_param,
+                    max_suggestions=3,
+                )
+            except Exception as e:
+                logger.warning(f"Failed to generate query suggestions: {e}")
+        
+        # If we have suggestions, we'll add them after LLM response if it's also insufficient
+        # Store suggestions in raw_data metadata for later use
+        if suggestions:
+            if "metadata" not in raw_data:
+                raw_data["metadata"] = {}
+            raw_data["metadata"]["suggested_queries"] = suggestions
 
     # Build raw data structure for naive mode using processed chunks with reference IDs
     raw_data = convert_to_user_format(
@@ -4993,6 +5450,39 @@ async def naive_query(
                 .replace("</system>", "")
                 .strip()
             )
+
+        # Check if LLM response indicates insufficient information
+        if _detect_insufficient_llm_response(response):
+            logger.info(
+                "[naive_query] LLM response indicates insufficient information; checking for suggestions."
+            )
+            # Check if we already have suggestions in metadata
+            suggestions = raw_data.get("metadata", {}).get("suggested_queries", [])
+            
+            # If no suggestions yet, try to generate them
+            if not suggestions and knowledge_graph_inst and entities_vdb and relationships_vdb:
+                try:
+                    suggestions = await _generate_query_suggestions_from_graph(
+                        query,
+                        knowledge_graph_inst,
+                        entities_vdb,
+                        relationships_vdb,
+                        query_param,
+                        max_suggestions=3,
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to generate query suggestions: {e}")
+            
+            # Append suggestions to response if available
+            if suggestions:
+                suggestions_text = "\n".join([f"{i+1}. {s}" for i, s in enumerate(suggestions)])
+                response = (
+                    f"{response}\n\n"
+                    f"Here are some related topics you might want to explore:\n{suggestions_text}"
+                )
+                if "metadata" not in raw_data:
+                    raw_data["metadata"] = {}
+                raw_data["metadata"]["suggested_queries"] = suggestions
 
         return QueryResult(content=response, raw_data=raw_data)
     else:

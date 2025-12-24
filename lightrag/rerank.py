@@ -513,6 +513,145 @@ async def ali_rerank(
     )
 
 
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=4, max=60),
+    retry=(
+        retry_if_exception_type(aiohttp.ClientError)
+        | retry_if_exception_type(aiohttp.ClientResponseError)
+    ),
+)
+async def nvidia_rerank(
+    query: str,
+    documents: List[str],
+    top_n: Optional[int] = None,
+    api_key: Optional[str] = None,
+    model: str = "nvidia/llama-3.2-nv-rerankqa-1b-v2",
+    base_url: str = "https://ai.api.nvidia.com/v1/retrieval",
+    extra_body: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Rerank documents using NVIDIA NIM reranker API.
+
+    Args:
+        query: The search query
+        documents: List of strings to rerank
+        top_n: Number of top results to return
+        api_key: NVIDIA API key
+        model: rerank model name (e.g., "nvidia/llama-3.2-nv-rerankqa-1b-v2")
+        base_url: Base API endpoint URL (default: https://ai.api.nvidia.com/v1/retrieval)
+        extra_body: Additional body parameters (e.g., {"truncate": "NONE"})
+
+    Returns:
+        List of dictionary of ["index": int, "relevance_score": float]
+
+    Example:
+        >>> results = await nvidia_rerank(
+        ...     query="What is GPU memory bandwidth?",
+        ...     documents=["Doc1", "Doc2"],
+        ...     api_key="your-nvidia-key",
+        ...     model="nvidia/llama-3.2-nv-rerankqa-1b-v2"
+        ... )
+    """
+    if api_key is None:
+        api_key = os.getenv("NVIDIA_API_KEY") or os.getenv("RERANK_BINDING_API_KEY")
+
+    if not base_url:
+        raise ValueError("Base URL is required")
+
+    # Convert model name to URL path format (dots to underscores)
+    # e.g., "nvidia/llama-3.2-nv-rerankqa-1b-v2" -> "nvidia/llama-3_2-nv-rerankqa-1b-v2"
+    model_path = model.replace(".", "_")
+    endpoint_url = f"{base_url}/{model_path}/reranking"
+
+    headers = {"Content-Type": "application/json"}
+    if api_key is not None:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    # Convert documents to NVIDIA format: [{"text": doc} for doc in documents]
+    passages = [{"text": doc} for doc in documents]
+
+    # Build request payload in NVIDIA format
+    payload = {
+        "model": model,
+        "query": {"text": query},
+        "passages": passages,
+    }
+
+    # Add optional parameters
+    if extra_body:
+        payload.update(extra_body)
+    elif "truncate" not in payload:
+        # Default truncate to "NONE" if not specified
+        payload["truncate"] = "NONE"
+
+    logger.debug(
+        f"NVIDIA rerank request: {len(documents)} documents, model: {model}, endpoint: {endpoint_url}"
+    )
+
+    async with aiohttp.ClientSession() as session:
+        async with session.post(endpoint_url, headers=headers, json=payload) as response:
+            if response.status != 200:
+                error_text = await response.text()
+                content_type = response.headers.get("content-type", "").lower()
+                is_html_error = (
+                    error_text.strip().startswith("<!DOCTYPE html>")
+                    or "text/html" in content_type
+                )
+                if is_html_error:
+                    if response.status == 404:
+                        clean_error = f"Model not found (404) - Check if model '{model}' is available at NVIDIA NIM"
+                    elif response.status == 502:
+                        clean_error = "Bad Gateway (502) - NVIDIA reranker service temporarily unavailable. Please try again in a few minutes."
+                    elif response.status == 503:
+                        clean_error = "Service Unavailable (503) - NVIDIA reranker service is temporarily overloaded. Please try again later."
+                    elif response.status == 504:
+                        clean_error = "Gateway Timeout (504) - NVIDIA reranker service request timed out. Please try again."
+                    else:
+                        clean_error = f"HTTP {response.status} - NVIDIA reranker service error. Please try again later."
+                else:
+                    clean_error = error_text
+                logger.error(f"NVIDIA rerank API error {response.status}: {clean_error}")
+                raise aiohttp.ClientResponseError(
+                    request_info=response.request_info,
+                    history=response.history,
+                    status=response.status,
+                    message=f"NVIDIA rerank API error: {clean_error}",
+                )
+
+            response_json = await response.json()
+
+            # NVIDIA returns: {"rankings": [{"index": int, "logit": float}]}
+            rankings = response_json.get("rankings", [])
+            if not isinstance(rankings, list):
+                logger.warning(
+                    f"Expected 'rankings' to be list, got {type(rankings)}: {rankings}"
+                )
+                rankings = []
+
+            if not rankings:
+                logger.warning("NVIDIA rerank API returned empty results")
+                return []
+
+            # Convert logit scores to relevance_score format
+            # Logits can be negative, but higher is better, so we use them directly
+            standardized_results = [
+                {"index": result["index"], "relevance_score": result["logit"]}
+                for result in rankings
+            ]
+
+            # Sort by relevance_score (descending) to ensure proper ordering
+            standardized_results.sort(
+                key=lambda x: x["relevance_score"], reverse=True
+            )
+
+            # Apply top_n limit if specified
+            if top_n is not None and len(standardized_results) > top_n:
+                standardized_results = standardized_results[:top_n]
+
+            return standardized_results
+
+
 """Please run this test as a module:
 python -m lightrag.rerank
 """

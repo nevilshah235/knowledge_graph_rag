@@ -152,6 +152,14 @@ class ReferenceItem(BaseModel):
         default=None,
         description="List of chunk contents from this file (only present when include_chunk_content=True)",
     )
+    page_numbers: Optional[List[int]] = Field(
+        default=None,
+        description="List of page numbers cited from this document",
+    )
+    hyperlink: Optional[str] = Field(
+        default=None,
+        description="URL to view/download the document (with page parameter if available)",
+    )
 
 
 class QueryResponse(BaseModel):
@@ -161,6 +169,10 @@ class QueryResponse(BaseModel):
     references: Optional[List[ReferenceItem]] = Field(
         default=None,
         description="Reference list (Disabled when include_references=False, /query/data always includes references.)",
+    )
+    suggested_queries: Optional[List[str]] = Field(
+        default=None,
+        description="Suggested alternate queries based on knowledge graph when insufficient chunks are found",
     )
 
 
@@ -411,10 +423,12 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
             # Unified approach: always use aquery_llm for both cases
             result = await rag.aquery_llm(request.query, param=param)
 
-            # Extract LLM response and references from unified result
+            # Extract LLM response, references, and metadata from unified result
             llm_response = result.get("llm_response", {})
             data = result.get("data", {})
             references = data.get("references", [])
+            metadata = result.get("metadata", {})
+            suggested_queries = metadata.get("suggested_queries", [])
 
             # Get the non-streaming response content
             response_content = llm_response.get("content", "")
@@ -444,11 +458,18 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
                     enriched_references.append(ref_copy)
                 references = enriched_references
 
-            # Return response with or without references based on request
+            # Return response with or without references and suggestions based on request
+            response_kwargs = {"response": response_content}
             if request.include_references:
-                return QueryResponse(response=response_content, references=references)
+                response_kwargs["references"] = references
             else:
-                return QueryResponse(response=response_content, references=None)
+                response_kwargs["references"] = None
+            if suggested_queries:
+                response_kwargs["suggested_queries"] = suggested_queries
+            else:
+                response_kwargs["suggested_queries"] = None
+            
+            return QueryResponse(**response_kwargs)
         except Exception as e:
             logger.error(f"Error processing query: {str(e)}", exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
@@ -670,9 +691,17 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
             result = await rag.aquery_llm(request.query, param=param)
 
             async def stream_generator():
-                # Extract references and LLM response from unified result
+                # Extract references, LLM response, and metadata from unified result
                 references = result.get("data", {}).get("references", [])
                 llm_response = result.get("llm_response", {})
+                metadata = result.get("metadata", {})
+                suggested_queries = metadata.get("suggested_queries", [])
+                
+                # Debug logging for references in query result
+                logger.debug(f"[query_text_stream] Extracted {len(references)} references from result")
+                if references:
+                    logger.debug(f"[query_text_stream] First reference: {references[0]}")
+                    logger.debug(f"[query_text_stream] First reference hyperlink: {references[0].get('hyperlink', 'NOT SET')}")
 
                 # Enrich references with chunk content if requested
                 if request.include_references and request.include_chunk_content:
@@ -697,18 +726,70 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
                             ref_copy["content"] = ref_id_to_content[ref_id]
                         enriched_references.append(ref_copy)
                     references = enriched_references
-
+                
                 if llm_response.get("is_streaming"):
-                    # Streaming mode: send references first, then stream response chunks
+                    # Streaming mode: send references and suggestions first, then stream response chunks
+                    initial_data = {}
                     if request.include_references:
-                        yield f"{json.dumps({'references': references})}\n"
+                        # Ensure references are properly formatted with all fields including hyperlinks
+                        formatted_references = []
+                        for ref in references:
+                            ref_dict = ref if isinstance(ref, dict) else ref.dict() if hasattr(ref, 'dict') else {}
+                            formatted_references.append(ref_dict)
+                        initial_data["references"] = formatted_references
+                        # Debug logging
+                        logger.info(f"[query_text_stream] Streaming {len(formatted_references)} references with include_references={request.include_references}")
+                        if formatted_references:
+                            first_ref = formatted_references[0]
+                            logger.info(f"[query_text_stream] First reference details: reference_id={first_ref.get('reference_id')}, file_path={first_ref.get('file_path')}, hyperlink={first_ref.get('hyperlink', 'NOT SET')}, page_numbers={first_ref.get('page_numbers')}")
+                        # Log the actual JSON being sent (json is already imported at module level)
+                        logger.debug(f"[query_text_stream] Initial data JSON: {json.dumps(initial_data, indent=2)}")
+                    if suggested_queries:
+                        initial_data["suggested_queries"] = suggested_queries
+                    if initial_data:
+                        yield f"{json.dumps(initial_data)}\n"
 
                     response_stream = llm_response.get("response_iterator")
                     if response_stream:
                         try:
+                            # Create a mapping from reference_id to hyperlink for replacement
+                            ref_id_to_hyperlink = {}
+                            if request.include_references and references:
+                                for ref in references:
+                                    ref_dict = ref if isinstance(ref, dict) else ref.dict() if hasattr(ref, 'dict') else {}
+                                    ref_id = ref_dict.get("reference_id", "")
+                                    hyperlink = ref_dict.get("hyperlink", "")
+                                    if ref_id and hyperlink:
+                                        # Convert relative URL to absolute if needed
+                                        if hyperlink.startswith('/'):
+                                            from lightrag.api.config import global_args
+                                            # Use the backend URL - for now, keep relative, frontend will handle
+                                            ref_id_to_hyperlink[ref_id] = hyperlink
+                                        else:
+                                            ref_id_to_hyperlink[ref_id] = hyperlink
+                            
                             async for chunk in response_stream:
                                 if chunk:  # Only send non-empty content
-                                    yield f"{json.dumps({'response': chunk})}\n"
+                                    # Replace citation patterns [n] with markdown links if hyperlinks are available
+                                    processed_chunk = chunk
+                                    if ref_id_to_hyperlink:
+                                        import re
+                                        # Pattern: [n] where n is a reference_id (not already a markdown link)
+                                        # Also handle cases where there's a list marker like * or - before [n]
+                                        def replace_citation(match):
+                                            prefix = match.group(1) if match.group(1) else ""  # Group 1: prefix with optional whitespace
+                                            ref_id = match.group(2)  # Group 2: reference ID
+                                            if ref_id in ref_id_to_hyperlink:
+                                                hyperlink = ref_id_to_hyperlink[ref_id]
+                                                # Preserve the prefix (if any) and create markdown link
+                                                return f"{prefix}[{ref_id}]({hyperlink})"
+                                            return match.group(0)  # Return original if no hyperlink found
+                                        # Replace [n] patterns, optionally preceded by * or - (for markdown lists)
+                                        # Pattern: (optional * or -) [n] (not already a link)
+                                        # Group 1: [-*]?\s* (prefix), Group 2: \d+ (ref_id)
+                                        processed_chunk = re.sub(r'([-*]?\s*)\[(\d+)\](?!\()', replace_citation, processed_chunk)
+                                    
+                                    yield f"{json.dumps({'response': processed_chunk})}\n"
                         except Exception as e:
                             logger.error(f"Streaming error: {str(e)}")
                             yield f"{json.dumps({'error': str(e)})}\n"
@@ -718,10 +799,44 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
                     if not response_content:
                         response_content = "No relevant context found for the query."
 
+                    # Replace citation patterns [n] with markdown links if hyperlinks are available
+                    if request.include_references and references:
+                        # Create a mapping from reference_id to hyperlink for replacement
+                        ref_id_to_hyperlink = {}
+                        for ref in references:
+                            ref_dict = ref if isinstance(ref, dict) else ref.dict() if hasattr(ref, 'dict') else {}
+                            ref_id = ref_dict.get("reference_id", "")
+                            hyperlink = ref_dict.get("hyperlink", "")
+                            if ref_id and hyperlink:
+                                # Convert relative URL to absolute if needed
+                                if hyperlink.startswith('/'):
+                                    ref_id_to_hyperlink[ref_id] = hyperlink
+                                else:
+                                    ref_id_to_hyperlink[ref_id] = hyperlink
+                        
+                        if ref_id_to_hyperlink:
+                            import re
+                            # Pattern: [n] where n is a reference_id (not already a markdown link)
+                            # Also handle cases where there's a list marker like * or - before [n]
+                            def replace_citation(match):
+                                prefix = match.group(1) if match.group(1) else ""  # Group 1: prefix with optional whitespace
+                                ref_id = match.group(2)  # Group 2: reference ID
+                                if ref_id in ref_id_to_hyperlink:
+                                    hyperlink = ref_id_to_hyperlink[ref_id]
+                                    # Preserve the prefix (if any) and create markdown link
+                                    return f"{prefix}[{ref_id}]({hyperlink})"
+                                return match.group(0)  # Return original if no hyperlink found
+                            # Replace [n] patterns, optionally preceded by * or - (for markdown lists)
+                            # Pattern: (optional * or -) [n] (not already a link)
+                            # Group 1: [-*]?\s* (prefix), Group 2: \d+ (ref_id)
+                            response_content = re.sub(r'([-*]?\s*)\[(\d+)\](?!\()', replace_citation, response_content)
+
                     # Create complete response object
                     complete_response = {"response": response_content}
                     if request.include_references:
                         complete_response["references"] = references
+                    if suggested_queries:
+                        complete_response["suggested_queries"] = suggested_queries
 
                     yield f"{json.dumps(complete_response)}\n"
 
