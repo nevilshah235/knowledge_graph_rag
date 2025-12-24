@@ -1,0 +1,76 @@
+services:
+  minio:
+    container_name: lightrag-minio
+    image: minio/minio:latest
+    # Don't expose port 9000 directly - nginx handles it
+    ports:
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - ./data/minio:/data
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    command: server /data --console-address ":9001"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    networks:
+      - lightrag-network
+
+  minio-proxy:
+    container_name: lightrag-minio-proxy
+    image: nginx:alpine
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+    volumes:
+      - ./nginx/minio-proxy.conf:/etc/nginx/conf.d/default.conf:ro
+    restart: unless-stopped
+    depends_on:
+      minio:
+        condition: service_healthy
+    networks:
+      - lightrag-network
+
+  lightrag:
+    container_name: lightrag
+    image: ghcr.io/hkuds/lightrag:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+      tags:
+        - ghcr.io/hkuds/lightrag:latest
+    ports:
+      - "${PORT:-9621}:9621"
+    volumes:
+      # Mount source code for live reload (no rebuild needed for code changes)
+      - ./lightrag:/app/lightrag
+      # Mount frontend source for hot reload (if using dev server)
+      - ./lightrag_webui:/app/lightrag_webui
+      # Data directories (persistent)
+      - ./data/rag_storage:/app/data/rag_storage
+      - ./data/inputs:/app/data/inputs
+      # Config files
+      - ./config.ini:/app/config.ini
+      - ./.env:/app/.env
+    env_file:
+      - .env
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      minio:
+        condition: service_healthy
+      minio-proxy:
+        condition: service_started
+    networks:
+      - lightrag-network
+    # Override entrypoint to enable hot reload (if using uvicorn --reload)
+    # Uncomment if you want automatic code reload:
+    # command: ["python", "-m", "uvicorn", "lightrag.api.lightrag_server:app", "--host", "0.0.0.0", "--port", "9621", "--reload"]
+
+networks:
+  lightrag-network:
+    driver: bridge

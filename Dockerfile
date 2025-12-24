@@ -73,10 +73,13 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 ENV UV_SYSTEM_PYTHON=1
 
-# Copy installed packages and application code
+# Copy installed packages and application code from builder
+# The .venv from builder already has everything installed, so we don't need to reinstall
 COPY --from=builder /root/.local /root/.local
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/lightrag ./lightrag
+
+# Copy metadata files (needed for some runtime operations, but don't trigger reinstalls)
 COPY pyproject.toml .
 COPY setup.py .
 COPY uv.lock .
@@ -84,11 +87,8 @@ COPY uv.lock .
 # Ensure the installed scripts are on PATH
 ENV PATH=/app/.venv/bin:/root/.local/bin:$PATH
 
-# Install dependencies with uv sync (uses locked versions from uv.lock)
-# And ensure pip is available for runtime installs
-RUN --mount=type=cache,target=/root/.local/share/uv \
-    uv sync --frozen --no-dev --extra api --extra offline --no-editable \
-    && /app/.venv/bin/python -m ensurepip --upgrade
+# Verify pip is available (it should already be from builder stage)
+RUN /app/.venv/bin/python -m ensurepip --upgrade || true
 
 # Create persistent data directories AFTER package installation
 RUN mkdir -p /app/data/rag_storage /app/data/inputs /app/data/tiktoken
