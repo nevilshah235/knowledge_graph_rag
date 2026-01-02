@@ -43,6 +43,7 @@ from ..config import (
     MINIO_BUCKET,
     MINIO_SECURE,
     MINIO_PRESIGNED_URL_EXPIRY,
+    is_s3_endpoint,
 )
 from fastapi.responses import RedirectResponse
 
@@ -1670,7 +1671,7 @@ async def pipeline_enqueue_file(
                                     continue
                         
                         if doc_id:
-                            # Initialize MinIO client
+                            # Initialize MinIO/S3 client
                             minio_client = Minio(
                                 MINIO_ENDPOINT,
                                 access_key=MINIO_ACCESS_KEY,
@@ -1679,8 +1680,39 @@ async def pipeline_enqueue_file(
                             )
                             
                             # Ensure bucket exists
-                            if not minio_client.bucket_exists(MINIO_BUCKET):
-                                minio_client.make_bucket(MINIO_BUCKET)
+                            # For S3: Buckets should be pre-created, but we check anyway
+                            # For MinIO: Can create buckets programmatically
+                            using_s3 = is_s3_endpoint(MINIO_ENDPOINT)
+                            try:
+                                if not minio_client.bucket_exists(MINIO_BUCKET):
+                                    minio_client.make_bucket(MINIO_BUCKET)
+                                    logger.info(f"Created bucket: {MINIO_BUCKET}")
+                            except S3Error as bucket_error:
+                                # Handle S3 bucket creation errors gracefully
+                                # Bucket might already exist in different region or user lacks permissions
+                                if using_s3:
+                                    logger.warning(
+                                        f"Could not create S3 bucket {MINIO_BUCKET}: {bucket_error}. "
+                                        f"Bucket should be pre-created. Attempting to continue..."
+                                    )
+                                    # Check if bucket exists (might be in different region)
+                                    try:
+                                        if minio_client.bucket_exists(MINIO_BUCKET):
+                                            logger.info(f"S3 bucket {MINIO_BUCKET} exists, continuing...")
+                                        else:
+                                            raise HTTPException(
+                                                status_code=503,
+                                                detail=f"S3 bucket {MINIO_BUCKET} does not exist. Please create it first."
+                                            )
+                                    except Exception as check_error:
+                                        logger.error(f"Error checking S3 bucket existence: {check_error}")
+                                        raise HTTPException(
+                                            status_code=503,
+                                            detail=f"Cannot access S3 bucket {MINIO_BUCKET}. Please verify bucket exists and credentials are correct."
+                                        )
+                                else:
+                                    # For MinIO, re-raise the error
+                                    raise
                             
                             # Upload file to MinIO with object name: {doc_id}/{filename}
                             object_name = f"{doc_id}/{file_path.name}"
@@ -2041,7 +2073,6 @@ async def background_delete_documents(
                                     
                                     minio_client = Minio(
                                         MINIO_ENDPOINT,
-    MINIO_PUBLIC_ENDPOINT,
                                         access_key=MINIO_ACCESS_KEY,
                                         secret_key=MINIO_SECRET_KEY,
                                         secure=MINIO_SECURE,
@@ -3668,10 +3699,9 @@ def create_document_routes(
                     "Please configure MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY, and MINIO_BUCKET in .env"
                 )
             
-            # Generate presigned URL from MinIO
-            # MinIO server is configured with MINIO_PUBLIC_ENDPOINT, so it will
-            # automatically generate presigned URLs with the correct hostname (localhost:9000)
-            # We use the internal endpoint (minio:9000) for the client connection
+            # Generate presigned URL from MinIO/S3
+            # For S3: Use endpoint directly, presigned URLs work without proxy replacement
+            # For MinIO: May need proxy endpoint replacement for browser access
             object_name = f"{doc_id}/{Path(file_path_str).name}"
             
             try:
@@ -3679,28 +3709,39 @@ def create_document_routes(
                 from minio.error import S3Error
                 from datetime import timedelta
                 
-                # Use minio-proxy hostname for connection (works from inside container)
-                # Generate presigned URL with d121-toastmasters:9000 - the proxy will accept requests
-                # with localhost:9000 and forward them with d121-toastmasters:9000 Host header
-                # This preserves the signature while allowing browser access
-                proxy_endpoint = "d121-toastmasters:9000"
-                public_endpoint = MINIO_PUBLIC_ENDPOINT if MINIO_PUBLIC_ENDPOINT else "localhost:9000"
+                # Detect if using S3 or MinIO
+                using_s3 = is_s3_endpoint(MINIO_ENDPOINT)
                 
-                # Parse public endpoint if it includes protocol
-                if "://" in public_endpoint:
-                    from urllib.parse import urlparse
-                    parsed = urlparse(public_endpoint)
-                    public_endpoint = parsed.netloc or parsed.path
+                if using_s3:
+                    # For S3: Use MINIO_ENDPOINT directly (e.g., s3.region.amazonaws.com)
+                    # S3 presigned URLs work directly without proxy replacement
+                    client_endpoint = MINIO_ENDPOINT
+                    logger.debug(f"Using S3 endpoint: {client_endpoint}")
+                else:
+                    # For MinIO: Use proxy endpoint if configured, otherwise use MINIO_ENDPOINT
+                    # MinIO with nginx proxy requires special handling for presigned URLs
+                    proxy_endpoint = "d121-toastmasters:9000"  # MinIO proxy hostname
+                    public_endpoint = MINIO_PUBLIC_ENDPOINT if MINIO_PUBLIC_ENDPOINT else "localhost:9000"
+                    
+                    # Parse public endpoint if it includes protocol
+                    if "://" in public_endpoint:
+                        from urllib.parse import urlparse
+                        parsed = urlparse(public_endpoint)
+                        public_endpoint = parsed.netloc or parsed.path
+                    
+                    # Use proxy endpoint for MinIO (works from inside container)
+                    client_endpoint = proxy_endpoint
+                    logger.debug(f"Using MinIO proxy endpoint: {client_endpoint}")
                 
-                # Create client with minio-proxy endpoint (accessible from container)
+                # Create client with appropriate endpoint
                 minio_client = Minio(
-                    proxy_endpoint,
+                    client_endpoint,
                     access_key=MINIO_ACCESS_KEY,
                     secret_key=MINIO_SECRET_KEY,
                     secure=MINIO_SECURE,
                 )
                 
-                # Generate presigned URL with minio-proxy:9000 (signature will be for this hostname)
+                # Generate presigned URL
                 # Add response-content-disposition=inline to allow browser preview instead of download
                 from urllib.parse import urlencode
                 response_headers = {
@@ -3714,10 +3755,11 @@ def create_document_routes(
                     response_headers=response_headers,
                 )
                 
-                # Replace minio-proxy:9000 with public endpoint (localhost:9000) in the URL
-                # The proxy is configured to accept localhost:9000 and forward with minio-proxy:9000 Host header
+                # For MinIO: Replace proxy endpoint with public endpoint in the URL
+                # The proxy is configured to accept localhost:9000 and forward with d121-toastmasters:9000 Host header
                 # This allows browsers to access the URL while preserving signature validity
-                if proxy_endpoint in presigned_url:
+                # For S3: No replacement needed, presigned URLs work directly
+                if not using_s3 and proxy_endpoint in presigned_url:
                     presigned_url = presigned_url.replace(proxy_endpoint, public_endpoint)
                     logger.info(f"Replaced {proxy_endpoint} with {public_endpoint} in presigned URL for browser access")
                 
@@ -3978,7 +4020,7 @@ def create_document_routes(
                 import tempfile
                 import os
                 
-                # Initialize MinIO client
+                # Initialize MinIO/S3 client
                 minio_client = Minio(
                     MINIO_ENDPOINT,
                     access_key=MINIO_ACCESS_KEY,
@@ -3987,8 +4029,29 @@ def create_document_routes(
                 )
                 
                 # Ensure bucket exists
-                if not minio_client.bucket_exists(MINIO_BUCKET):
-                    minio_client.make_bucket(MINIO_BUCKET)
+                # For S3: Buckets should be pre-created, but we check anyway
+                # For MinIO: Can create buckets programmatically
+                using_s3 = is_s3_endpoint(MINIO_ENDPOINT)
+                try:
+                    if not minio_client.bucket_exists(MINIO_BUCKET):
+                        minio_client.make_bucket(MINIO_BUCKET)
+                        logger.info(f"Created bucket: {MINIO_BUCKET}")
+                except S3Error as bucket_error:
+                    # Handle S3 bucket creation errors gracefully
+                    if using_s3:
+                        logger.warning(
+                            f"Could not create S3 bucket {MINIO_BUCKET}: {bucket_error}. "
+                            f"Bucket should be pre-created. Attempting to continue..."
+                        )
+                        # Check if bucket exists (might be in different region)
+                        if not minio_client.bucket_exists(MINIO_BUCKET):
+                            raise HTTPException(
+                                status_code=503,
+                                detail=f"S3 bucket {MINIO_BUCKET} does not exist. Please create it first."
+                            )
+                    else:
+                        # For MinIO, re-raise the error
+                        raise
                 
                 # Use the filename from the document status or uploaded file
                 file_path_str = doc_status.get("file_path", file.filename)

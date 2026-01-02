@@ -58,6 +58,21 @@ MINIO_SECURE = os.getenv("MINIO_SECURE", "true").lower() == "true"
 MINIO_PRESIGNED_URL_EXPIRY = int(os.getenv("MINIO_PRESIGNED_URL_EXPIRY", "3600"))
 
 
+def is_s3_endpoint(endpoint: str) -> bool:
+    """Check if endpoint is AWS S3 (not MinIO).
+    
+    Args:
+        endpoint: The storage endpoint URL or hostname
+        
+    Returns:
+        True if endpoint is AWS S3, False if MinIO or other
+    """
+    if not endpoint:
+        return False
+    endpoint_lower = endpoint.lower()
+    return "amazonaws.com" in endpoint_lower or endpoint_lower.startswith("s3.")
+
+
 ollama_server_infos = OllamaServerInfos()
 
 
